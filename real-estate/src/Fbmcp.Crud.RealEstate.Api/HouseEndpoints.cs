@@ -105,10 +105,16 @@ internal static class HouseEndpoints
         .Required("name", i.Name, 200)
         .MaxLength("address", i.Address, 400)
         .Required("postcode", i.Postcode, 16)
+        .MaxLength("neighbourhood", i.Neighbourhood, 100)
+        .MaxLength("city", i.City, 100)
+        .MaxLength("country", i.Country, 100)
         .Defined("type", i.Type)
         .Defined("tenure", i.Tenure)
         .Defined("rentalMode", i.RentalMode)
         .Range("bedrooms", i.Bedrooms, 0, 100)
+        .Range("bathrooms", i.Bathrooms, 0, 100)
+        .Range("squareFeet", i.SquareFeet, 1, 1_000_000)
+        .Range("yearBuilt", i.YearBuilt, 1000, 2100)
         .Range("purchasePrice", i.PurchasePrice, 0m, 1_000_000_000m)
         .Range("nightlyRate", i.NightlyRate, 0m, 1_000_000m)
         .Range("monthlyRent", i.MonthlyRent, 0m, 10_000_000m)
@@ -119,9 +125,15 @@ internal static class HouseEndpoints
         p.Name = i.Name.Trim();
         p.Address = i.Address?.Trim() ?? "";
         p.Postcode = i.Postcode.Trim().ToUpperInvariant();
+        p.Neighbourhood = Blank(i.Neighbourhood);
+        p.City = Blank(i.City);
+        p.Country = Blank(i.Country);
         p.Type = i.Type;
         p.Tenure = i.Tenure;
         p.Bedrooms = i.Bedrooms;
+        p.Bathrooms = i.Bathrooms;
+        p.SquareFeet = i.SquareFeet;
+        p.YearBuilt = i.YearBuilt;
         p.PurchasePrice = i.PurchasePrice;
         p.PurchaseDate = i.PurchaseDate;
         p.RentalMode = i.RentalMode;
@@ -131,4 +143,7 @@ internal static class HouseEndpoints
         p.Archived = i.Archived;
         p.UpdatedAt = now;
     }
+
+    /// <summary>The trimmed text, or null when there is none.</summary>
+    private static string? Blank(string? s) => string.IsNullOrWhiteSpace(s) ? null : s.Trim();
 }

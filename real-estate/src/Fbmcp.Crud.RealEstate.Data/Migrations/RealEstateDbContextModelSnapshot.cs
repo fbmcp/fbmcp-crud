@@ -115,9 +115,23 @@ namespace Fbmcp.Crud.RealEstate.Data.Migrations
                         .HasColumnType("boolean")
                         .HasColumnName("archived");
 
+                    b.Property<int?>("Bathrooms")
+                        .HasColumnType("integer")
+                        .HasColumnName("bathrooms");
+
                     b.Property<int?>("Bedrooms")
                         .HasColumnType("integer")
                         .HasColumnName("bedrooms");
+
+                    b.Property<string>("City")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("city");
+
+                    b.Property<string>("Country")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("country");
 
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone")
@@ -133,6 +147,11 @@ namespace Fbmcp.Crud.RealEstate.Data.Migrations
                         .HasMaxLength(200)
                         .HasColumnType("character varying(200)")
                         .HasColumnName("name");
+
+                    b.Property<string>("Neighbourhood")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("neighbourhood");
 
                     b.Property<decimal?>("NightlyRate")
                         .HasPrecision(14, 2)
@@ -171,6 +190,10 @@ namespace Fbmcp.Crud.RealEstate.Data.Migrations
                         .HasColumnType("character varying(32)")
                         .HasColumnName("rental_mode");
 
+                    b.Property<int?>("SquareFeet")
+                        .HasColumnType("integer")
+                        .HasColumnName("square_feet");
+
                     b.Property<string>("Tenure")
                         .IsRequired()
                         .HasMaxLength(32)
@@ -186,6 +209,10 @@ namespace Fbmcp.Crud.RealEstate.Data.Migrations
                     b.Property<DateTimeOffset>("UpdatedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("updated_at");
+
+                    b.Property<int?>("YearBuilt")
+                        .HasColumnType("integer")
+                        .HasColumnName("year_built");
 
                     b.HasKey("Id")
                         .HasName("pk_houses");

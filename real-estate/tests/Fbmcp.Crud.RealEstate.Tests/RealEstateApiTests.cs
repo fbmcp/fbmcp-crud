@@ -48,6 +48,8 @@ public sealed class RealEstateApiTests(ApiFactory api) : IClassFixture<ApiFactor
         HouseDto h = await NewHouse(c);
         Assert.Equal("BN1 1AA", h.Postcode);
         Assert.Equal("BN1", h.PostcodeDistrict);
+        Assert.Null(h.City);
+        Assert.Null(h.SquareFeet);
 
         List<HouseDto> all = await (await c.GetAsync("/api/v1/houses")).Read<List<HouseDto>>();
         Assert.Contains(all, x => x.Id == h.Id);
@@ -86,16 +88,40 @@ public sealed class RealEstateApiTests(ApiFactory api) : IClassFixture<ApiFactor
     }
 
     [Fact]
+    public async Task A_house_keeps_its_location_and_size()
+    {
+        HttpClient c = api.As("crud-details");
+        HouseDto h = await NewHouse(c, House() with
+        {
+            Neighbourhood = " Kemptown ", City = "Brighton", Country = "United Kingdom", Bathrooms = 1, SquareFeet = 650, YearBuilt = 1890,
+        });
+        HouseDto read = await (await c.GetAsync($"/api/v1/houses/{h.Id}")).Read<HouseDto>();
+        Assert.Equal("Kemptown", read.Neighbourhood);
+        Assert.Equal("Brighton", read.City);
+        Assert.Equal("United Kingdom", read.Country);
+        Assert.Equal(1, read.Bathrooms);
+        Assert.Equal(650, read.SquareFeet);
+        Assert.Equal(1890, read.YearBuilt);
+
+        HouseDto cleared = await (await c.Put($"/api/v1/houses/{h.Id}", House() with { City = "  " })).Read<HouseDto>();
+        Assert.Null(cleared.City);
+        Assert.Null(cleared.SquareFeet);
+    }
+
+    [Fact]
     public async Task Invalid_input_is_400_with_the_fields()
     {
         HttpClient c = api.As("crud-validate");
-        HttpResponseMessage r = await c.Post("/api/v1/houses", House("") with { Postcode = "", Bedrooms = -1 });
+        HttpResponseMessage r = await c.Post("/api/v1/houses", House("") with { Postcode = "", Bedrooms = -1, SquareFeet = 0, YearBuilt = 99, City = new string('x', 101) });
         Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
         using JsonDocument doc = JsonDocument.Parse(await r.Content.ReadAsStringAsync());
         JsonElement errors = doc.RootElement.GetProperty("errors");
         Assert.True(errors.TryGetProperty("name", out _));
         Assert.True(errors.TryGetProperty("postcode", out _));
         Assert.True(errors.TryGetProperty("bedrooms", out _));
+        Assert.True(errors.TryGetProperty("squareFeet", out _));
+        Assert.True(errors.TryGetProperty("yearBuilt", out _));
+        Assert.True(errors.TryGetProperty("city", out _));
 
         HouseDto h = await NewHouse(c);
         Assert.Equal(HttpStatusCode.BadRequest,

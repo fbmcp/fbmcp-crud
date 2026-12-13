@@ -20,18 +20,32 @@ public sealed record HouseInput(
     decimal? NightlyRate,
     decimal? MonthlyRent,
     string? Notes,
-    bool Archived = false);
+    bool Archived = false,
+    string? Neighbourhood = null,
+    string? City = null,
+    string? Country = null,
+    int? Bathrooms = null,
+    int? SquareFeet = null,
+    int? YearBuilt = null);
 
 /// <param name="PostcodeDistrict">The outward part of the postcode (SW1A for SW1A 1AA): the key into the market data.</param>
+/// <param name="Neighbourhood">The part of the city the house is in.</param>
+/// <param name="SquareFeet">The internal floor area in square feet.</param>
 public sealed record HouseDto(
     Guid Id,
     string Name,
     string Address,
     string Postcode,
     string PostcodeDistrict,
+    string? Neighbourhood,
+    string? City,
+    string? Country,
     PropertyType Type,
     Tenure Tenure,
     int? Bedrooms,
+    int? Bathrooms,
+    int? SquareFeet,
+    int? YearBuilt,
     decimal? PurchasePrice,
     DateOnly? PurchaseDate,
     RentalMode RentalMode,
@@ -195,7 +209,8 @@ internal static class Mapping
     }
 
     public static HouseDto Dto(this House p) => new(
-        p.Id, p.Name, p.Address, p.Postcode, District(p.Postcode), p.Type, p.Tenure, p.Bedrooms, p.PurchasePrice,
+        p.Id, p.Name, p.Address, p.Postcode, District(p.Postcode), p.Neighbourhood, p.City, p.Country, p.Type, p.Tenure,
+        p.Bedrooms, p.Bathrooms, p.SquareFeet, p.YearBuilt, p.PurchasePrice,
         p.PurchaseDate, p.RentalMode, p.NightlyRate, p.MonthlyRent, p.Notes, p.Archived, p.CreatedAt, p.UpdatedAt);
 
     public static BookingDto Dto(this Booking b) => new(

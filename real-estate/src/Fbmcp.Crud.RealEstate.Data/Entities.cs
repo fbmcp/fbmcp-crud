@@ -43,9 +43,21 @@ public sealed class House
     public string Name { get; set; } = "";
     public string Address { get; set; } = "";
     public string Postcode { get; set; } = "";
+
+    /// <summary>The part of the city the house is in, such as Kemptown or Shoreditch.</summary>
+    public string? Neighbourhood { get; set; }
+
+    public string? City { get; set; }
+    public string? Country { get; set; }
     public PropertyType Type { get; set; }
     public Tenure Tenure { get; set; }
     public int? Bedrooms { get; set; }
+    public int? Bathrooms { get; set; }
+
+    /// <summary>The internal floor area in square feet.</summary>
+    public int? SquareFeet { get; set; }
+
+    public int? YearBuilt { get; set; }
     public decimal? PurchasePrice { get; set; }
     public DateOnly? PurchaseDate { get; set; }
     public RentalMode RentalMode { get; set; }

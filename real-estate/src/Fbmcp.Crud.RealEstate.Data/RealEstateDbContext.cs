@@ -42,6 +42,9 @@ public sealed class RealEstateDbContext(DbContextOptions<RealEstateDbContext> op
             e.Property(x => x.Name).HasMaxLength(200);
             e.Property(x => x.Address).HasMaxLength(400);
             e.Property(x => x.Postcode).HasMaxLength(16);
+            e.Property(x => x.Neighbourhood).HasMaxLength(100);
+            e.Property(x => x.City).HasMaxLength(100);
+            e.Property(x => x.Country).HasMaxLength(100);
             e.Property(x => x.Notes).HasMaxLength(4000);
             e.HasIndex(x => new { x.OwnerId, x.Archived });
             e.HasMany(x => x.Bookings).WithOne(x => x.House).HasForeignKey(x => x.HouseId).OnDelete(DeleteBehavior.Cascade);

@@ -1417,9 +1417,15 @@
           "address",
           "postcode",
           "postcodeDistrict",
+          "neighbourhood",
+          "city",
+          "country",
           "type",
           "tenure",
           "bedrooms",
+          "bathrooms",
+          "squareFeet",
+          "yearBuilt",
           "purchasePrice",
           "purchaseDate",
           "rentalMode",
@@ -1448,6 +1454,24 @@
           "postcodeDistrict": {
             "type": "string"
           },
+          "neighbourhood": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "city": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "country": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
           "type": {
             "$ref": "#/components/schemas/PropertyType"
           },
@@ -1455,6 +1479,27 @@
             "$ref": "#/components/schemas/Tenure"
           },
           "bedrooms": {
+            "type": [
+              "null",
+              "integer"
+            ],
+            "format": "int32"
+          },
+          "bathrooms": {
+            "type": [
+              "null",
+              "integer"
+            ],
+            "format": "int32"
+          },
+          "squareFeet": {
+            "type": [
+              "null",
+              "integer"
+            ],
+            "format": "int32"
+          },
+          "yearBuilt": {
             "type": [
               "null",
               "integer"
@@ -1678,6 +1723,45 @@
           "archived": {
             "type": "boolean",
             "default": false
+          },
+          "neighbourhood": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "city": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "country": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "bathrooms": {
+            "type": [
+              "null",
+              "integer"
+            ],
+            "format": "int32"
+          },
+          "squareFeet": {
+            "type": [
+              "null",
+              "integer"
+            ],
+            "format": "int32"
+          },
+          "yearBuilt": {
+            "type": [
+              "null",
+              "integer"
+            ],
+            "format": "int32"
           }
         }
       },
