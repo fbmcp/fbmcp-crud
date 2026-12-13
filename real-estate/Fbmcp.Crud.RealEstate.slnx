@@ -1,0 +1,12 @@
+<Solution>
+  <Folder Name="/shared/">
+    <Project Path="../shared/Fbmcp.Crud.Hosting/Fbmcp.Crud.Hosting.csproj" />
+  </Folder>
+  <Folder Name="/src/">
+    <Project Path="src/Fbmcp.Crud.RealEstate.Api/Fbmcp.Crud.RealEstate.Api.csproj" />
+    <Project Path="src/Fbmcp.Crud.RealEstate.Data/Fbmcp.Crud.RealEstate.Data.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Fbmcp.Crud.RealEstate.Tests/Fbmcp.Crud.RealEstate.Tests.csproj" />
+  </Folder>
+</Solution>

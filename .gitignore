@@ -1,0 +1,17 @@
+# .NET
+bin/
+obj/
+# Build output written with a Windows path on macOS (a folder literally named "bin\Debug").
+bin\\*
+obj\\*
+*.user
+TestResults/
+
+# Editors / OS
+.vs/
+.vscode/
+.idea/
+.DS_Store
+
+# Local settings
+**/appsettings.Local.json
