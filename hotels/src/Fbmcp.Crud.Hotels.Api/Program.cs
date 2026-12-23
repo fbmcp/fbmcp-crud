@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Fbmcp.Crud.Hosting;
+using Fbmcp.Crud.Hotels.Api;
 using Fbmcp.Crud.Hotels.Data;
 using Microsoft.EntityFrameworkCore;
 
@@ -12,11 +13,11 @@ IServiceCollection s = builder.Services;
 s.AddDbContext<HotelsDbContext>(o => o
     .UseNpgsql(builder.Configuration.GetConnectionString("Database"))
     .UseSnakeCaseNamingConvention());
-s.AddCrudHosting<HotelsDbContext>(builder.Configuration, new CrudApiInfo("fbmcp-crud hotels API", "A hotel's own records. Not built yet: this is the skeleton."));
+s.AddCrudHosting<HotelsDbContext>(builder.Configuration, new CrudApiInfo("fbmcp-crud hotels API", "Hotel reference records: properties, room inventory, monthly budgets/targets, and calendar/comp-set events."));
 
 WebApplication app = builder.Build();
-// The /api/v1 group is signed-in only; the hotels endpoints are mapped on it when they are built.
-_ = await app.UseCrudHostingAsync<HotelsDbContext>();
+RouteGroupBuilder api = await app.UseCrudHostingAsync<HotelsDbContext>();
+api.MapHotelEndpoints();
 
 await app.RunAsync();
 
