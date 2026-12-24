@@ -6,6 +6,7 @@ fbmcp-crud holds the CRUD APIs of the fbmcp portals, one solution per vertical. 
 | Folder         | State                                                                                    |
 | -------------- | ---------------------------------------------------------------------------------------- |
 | `real-estate/` | Each user's houses, with their bookings, maintenance tasks, money and portfolio figures. |
+| `monitoring/`  | Opt-in incident management for Monitoring workspaces, with Jira and webhook bridges.     |
 | `hotels/`      | Skeleton: host, database context, health checks and OpenAPI. No endpoints yet.           |
 | `schools/`     | Skeleton, like hotels.                                                                   |
 | `shared/`      | `Fbmcp.Crud.Hosting`: sign-in, CORS, rate limit, health, OpenAPI and validation for all. |

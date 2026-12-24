@@ -1,0 +1,681 @@
+{
+  "openapi": "3.1.1",
+  "info": {
+    "title": "fbmcp-crud monitoring incidents API",
+    "description": "Opt-in incident management for the Monitoring portal, with pluggable bridges to Jira and other ITSM systems.",
+    "version": "1.0.0"
+  },
+  "servers": [
+    {
+      "url": "http://localhost/"
+    }
+  ],
+  "paths": {
+    "/api/v1/incidents/config": {
+      "get": {
+        "tags": ["Config"],
+        "operationId": "getIncidentConfig",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/IncidentConfigDto" }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": ["Config"],
+        "operationId": "updateIncidentConfig",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/IncidentConfigInput" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/IncidentConfigDto" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/incidents/summary": {
+      "get": {
+        "tags": ["Incidents"],
+        "operationId": "getIncidentSummary",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/IncidentSummaryDto" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/incidents": {
+      "get": {
+        "tags": ["Incidents"],
+        "operationId": "listIncidents",
+        "parameters": [
+          { "name": "workspace", "in": "query", "schema": { "type": "string" } },
+          { "name": "status", "in": "query", "schema": { "type": "string" } },
+          { "name": "severity", "in": "query", "schema": { "type": "string" } },
+          { "name": "assignee", "in": "query", "schema": { "type": "string" } },
+          { "name": "entity", "in": "query", "schema": { "type": "string" } },
+          { "name": "workflowId", "in": "query", "schema": { "type": "string" } },
+          { "name": "q", "in": "query", "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": { "$ref": "#/components/schemas/IncidentListItemDto" }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": ["Incidents"],
+        "operationId": "createIncident",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/IncidentCreateInput" }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/IncidentDetailDto" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/incidents/{id}": {
+      "get": {
+        "tags": ["Incidents"],
+        "operationId": "getIncident",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/IncidentDetailDto" }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": ["Incidents"],
+        "operationId": "updateIncident",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/IncidentUpdateInput" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/IncidentDetailDto" }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": ["Incidents"],
+        "operationId": "deleteIncident",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "204": { "description": "No Content" }
+        }
+      }
+    },
+    "/api/v1/incidents/{id}/comments": {
+      "post": {
+        "tags": ["Incidents"],
+        "operationId": "addIncidentComment",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/IncidentCommentInput" }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/IncidentTimelineEntryDto" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/incidents/{id}/evidence": {
+      "post": {
+        "tags": ["Incidents"],
+        "operationId": "addIncidentEvidence",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/IncidentEvidenceInput" }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/IncidentEvidenceDto" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/incidents/{id}/evidence/{evidenceId}": {
+      "delete": {
+        "tags": ["Incidents"],
+        "operationId": "deleteIncidentEvidence",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "evidenceId", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "204": { "description": "No Content" }
+        }
+      }
+    },
+    "/api/v1/incidents/{id}/sync": {
+      "post": {
+        "tags": ["Incidents"],
+        "operationId": "syncIncident",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/IncidentDetailDto" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/incidents/bridges": {
+      "get": {
+        "tags": ["Bridges"],
+        "operationId": "listBridges",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": { "$ref": "#/components/schemas/BridgeConnectionDto" }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": ["Bridges"],
+        "operationId": "createBridge",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/BridgeConnectionInput" }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/BridgeConnectionDto" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/incidents/bridges/{bridgeId}": {
+      "put": {
+        "tags": ["Bridges"],
+        "operationId": "updateBridge",
+        "parameters": [
+          { "name": "bridgeId", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/BridgeConnectionInput" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/BridgeConnectionDto" }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": ["Bridges"],
+        "operationId": "deleteBridge",
+        "parameters": [
+          { "name": "bridgeId", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "204": { "description": "No Content" }
+        }
+      }
+    },
+    "/api/v1/incidents/bridges/{bridgeId}/test": {
+      "post": {
+        "tags": ["Bridges"],
+        "operationId": "testBridge",
+        "parameters": [
+          { "name": "bridgeId", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/BridgeTestResultDto" }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "IncidentStatus": {
+        "type": "string",
+        "enum": ["open", "acknowledged", "investigating", "mitigated", "resolved", "closed"]
+      },
+      "IncidentSeverity": {
+        "type": "string",
+        "enum": ["critical", "high", "medium", "low"]
+      },
+      "IncidentMode": {
+        "type": "string",
+        "enum": ["disabled", "native", "bridged"]
+      },
+      "BridgeProvider": {
+        "type": "string",
+        "enum": ["jira", "webhook", "servicenow", "pagerduty"]
+      },
+      "SyncState": {
+        "type": "string",
+        "enum": ["synced", "pending", "conflict", "failed"]
+      },
+      "SyncDirection": {
+        "type": "string",
+        "enum": ["outbound_only", "bidirectional"]
+      },
+      "EvidenceKind": {
+        "type": "string",
+        "enum": ["attention_signal", "terminal", "rule", "ml_anomaly", "record", "run", "workflow"]
+      },
+      "TimelineEntryKind": {
+        "type": "string",
+        "enum": ["comment", "status_change", "assignment", "evidence_added", "bridge_sync"]
+      },
+      "IncidentConfigDto": {
+        "type": "object",
+        "required": ["enabled", "mode", "workspaceSlug", "defaultBridgeId", "defaultBridgeName", "defaultBridgeProvider"],
+        "properties": {
+          "enabled": { "type": "boolean" },
+          "mode": { "$ref": "#/components/schemas/IncidentMode" },
+          "workspaceSlug": { "type": ["string", "null"] },
+          "defaultBridgeId": { "type": ["string", "null"] },
+          "defaultBridgeName": { "type": ["string", "null"] },
+          "defaultBridgeProvider": {
+            "oneOf": [{ "$ref": "#/components/schemas/BridgeProvider" }, { "type": "null" }]
+          }
+        }
+      },
+      "IncidentConfigInput": {
+        "type": "object",
+        "required": ["enabled", "mode"],
+        "properties": {
+          "workspaceSlug": { "type": ["string", "null"] },
+          "enabled": { "type": "boolean" },
+          "mode": { "$ref": "#/components/schemas/IncidentMode" },
+          "defaultBridgeId": { "type": ["string", "null"] }
+        }
+      },
+      "EntityIncidentBadgeDto": {
+        "type": "object",
+        "required": ["entity", "incidentId", "key", "severity", "status"],
+        "properties": {
+          "entity": { "type": "string" },
+          "incidentId": { "type": "string" },
+          "key": { "type": "string" },
+          "externalKey": { "type": ["string", "null"] },
+          "severity": { "$ref": "#/components/schemas/IncidentSeverity" },
+          "status": { "$ref": "#/components/schemas/IncidentStatus" }
+        }
+      },
+      "IncidentSummaryDto": {
+        "type": "object",
+        "required": ["openCount", "criticalCount", "highCount", "unassignedCount", "mttaMinutes", "mttrMinutes", "activeByEntity", "urgent"],
+        "properties": {
+          "openCount": { "type": "integer" },
+          "criticalCount": { "type": "integer" },
+          "highCount": { "type": "integer" },
+          "unassignedCount": { "type": "integer" },
+          "mttaMinutes": { "type": ["number", "null"] },
+          "mttrMinutes": { "type": ["number", "null"] },
+          "activeByEntity": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/EntityIncidentBadgeDto" }
+          },
+          "urgent": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/IncidentListItemDto" }
+          }
+        }
+      },
+      "ExternalIssueLinkDto": {
+        "type": "object",
+        "required": ["bridgeId", "provider", "externalId", "externalKey", "externalUrl", "syncState", "lastSyncedAt"],
+        "properties": {
+          "bridgeId": { "type": "string" },
+          "provider": { "$ref": "#/components/schemas/BridgeProvider" },
+          "externalId": { "type": "string" },
+          "externalKey": { "type": "string" },
+          "externalUrl": { "type": ["string", "null"] },
+          "externalStatusRaw": { "type": ["string", "null"] },
+          "syncState": { "$ref": "#/components/schemas/SyncState" },
+          "lastSyncedAt": { "type": ["string", "null"], "format": "date-time" },
+          "lastSyncError": { "type": ["string", "null"] }
+        }
+      },
+      "IncidentListItemDto": {
+        "type": "object",
+        "required": ["id", "key", "workspaceSlug", "title", "severity", "status", "createdAt", "updatedAt", "tags"],
+        "properties": {
+          "id": { "type": "string" },
+          "key": { "type": "string" },
+          "workspaceSlug": { "type": "string" },
+          "title": { "type": "string" },
+          "severity": { "$ref": "#/components/schemas/IncidentSeverity" },
+          "status": { "$ref": "#/components/schemas/IncidentStatus" },
+          "assigneeUserId": { "type": ["string", "null"] },
+          "assigneeName": { "type": ["string", "null"] },
+          "primaryEntity": { "type": ["string", "null"] },
+          "primaryWorkflowId": { "type": ["string", "null"] },
+          "tags": { "type": "array", "items": { "type": "string" } },
+          "external": {
+            "oneOf": [{ "$ref": "#/components/schemas/ExternalIssueLinkDto" }, { "type": "null" }]
+          },
+          "createdAt": { "type": "string", "format": "date-time" },
+          "updatedAt": { "type": "string", "format": "date-time" }
+        }
+      },
+      "IncidentEvidenceDto": {
+        "type": "object",
+        "required": ["id", "kind", "summary", "createdAt"],
+        "properties": {
+          "id": { "type": "string" },
+          "kind": { "$ref": "#/components/schemas/EvidenceKind" },
+          "workflowId": { "type": ["string", "null"] },
+          "entity": { "type": ["string", "null"] },
+          "ruleId": { "type": ["string", "null"] },
+          "recordId": { "type": ["string", "null"] },
+          "timeFrom": { "type": ["string", "null"], "format": "date-time" },
+          "timeTo": { "type": ["string", "null"], "format": "date-time" },
+          "summary": { "type": "string" },
+          "deepLinkQuery": { "type": ["string", "null"] },
+          "createdAt": { "type": "string", "format": "date-time" }
+        }
+      },
+      "IncidentEvidenceInput": {
+        "type": "object",
+        "required": ["kind", "summary"],
+        "properties": {
+          "kind": { "$ref": "#/components/schemas/EvidenceKind" },
+          "workflowId": { "type": ["string", "null"] },
+          "entity": { "type": ["string", "null"] },
+          "ruleId": { "type": ["string", "null"] },
+          "recordId": { "type": ["string", "null"] },
+          "timeFrom": { "type": ["string", "null"], "format": "date-time" },
+          "timeTo": { "type": ["string", "null"], "format": "date-time" },
+          "summary": { "type": "string" },
+          "deepLinkQuery": { "type": ["string", "null"] }
+        }
+      },
+      "IncidentTimelineEntryDto": {
+        "type": "object",
+        "required": ["id", "kind", "authorName", "source", "body", "createdAt"],
+        "properties": {
+          "id": { "type": "string" },
+          "kind": { "$ref": "#/components/schemas/TimelineEntryKind" },
+          "authorUserId": { "type": ["string", "null"] },
+          "authorName": { "type": "string" },
+          "source": { "type": "string" },
+          "body": { "type": "string" },
+          "createdAt": { "type": "string", "format": "date-time" }
+        }
+      },
+      "IncidentDetailDto": {
+        "type": "object",
+        "required": ["id", "key", "workspaceSlug", "title", "description", "severity", "status", "reporterName", "tags", "version", "evidence", "timeline", "createdAt", "updatedAt"],
+        "properties": {
+          "id": { "type": "string" },
+          "key": { "type": "string" },
+          "workspaceSlug": { "type": "string" },
+          "title": { "type": "string" },
+          "description": { "type": "string" },
+          "severity": { "$ref": "#/components/schemas/IncidentSeverity" },
+          "status": { "$ref": "#/components/schemas/IncidentStatus" },
+          "assigneeUserId": { "type": ["string", "null"] },
+          "assigneeName": { "type": ["string", "null"] },
+          "reporterUserId": { "type": ["string", "null"] },
+          "reporterName": { "type": "string" },
+          "tags": { "type": "array", "items": { "type": "string" } },
+          "version": { "type": "integer" },
+          "external": {
+            "oneOf": [{ "$ref": "#/components/schemas/ExternalIssueLinkDto" }, { "type": "null" }]
+          },
+          "evidence": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/IncidentEvidenceDto" }
+          },
+          "timeline": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/IncidentTimelineEntryDto" }
+          },
+          "createdAt": { "type": "string", "format": "date-time" },
+          "updatedAt": { "type": "string", "format": "date-time" },
+          "acknowledgedAt": { "type": ["string", "null"], "format": "date-time" },
+          "resolvedAt": { "type": ["string", "null"], "format": "date-time" }
+        }
+      },
+      "IncidentCreateInput": {
+        "type": "object",
+        "required": ["workspaceSlug", "title", "severity"],
+        "properties": {
+          "workspaceSlug": { "type": "string" },
+          "title": { "type": "string" },
+          "description": { "type": "string" },
+          "severity": { "$ref": "#/components/schemas/IncidentSeverity" },
+          "assigneeUserId": { "type": ["string", "null"] },
+          "assigneeName": { "type": ["string", "null"] },
+          "tags": { "type": "array", "items": { "type": "string" } },
+          "syncToBridge": { "type": "boolean" },
+          "evidence": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/IncidentEvidenceInput" }
+          }
+        }
+      },
+      "IncidentUpdateInput": {
+        "type": "object",
+        "required": ["version"],
+        "properties": {
+          "version": { "type": "integer" },
+          "title": { "type": "string" },
+          "description": { "type": "string" },
+          "severity": { "$ref": "#/components/schemas/IncidentSeverity" },
+          "status": { "$ref": "#/components/schemas/IncidentStatus" },
+          "assigneeUserId": { "type": ["string", "null"] },
+          "assigneeName": { "type": ["string", "null"] },
+          "tags": { "type": "array", "items": { "type": "string" } }
+        }
+      },
+      "IncidentCommentInput": {
+        "type": "object",
+        "required": ["body"],
+        "properties": {
+          "body": { "type": "string" }
+        }
+      },
+      "BridgeConnectionDto": {
+        "type": "object",
+        "required": ["id", "name", "provider", "baseUrl", "authType", "hasCredentials", "syncDirection", "pollingIntervalSeconds", "enabled", "statusMap", "severityMap"],
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "provider": { "$ref": "#/components/schemas/BridgeProvider" },
+          "workspaceSlug": { "type": ["string", "null"] },
+          "baseUrl": { "type": "string" },
+          "authType": { "type": "string" },
+          "username": { "type": ["string", "null"] },
+          "hasCredentials": { "type": "boolean" },
+          "projectKey": { "type": ["string", "null"] },
+          "issueType": { "type": ["string", "null"] },
+          "syncDirection": { "$ref": "#/components/schemas/SyncDirection" },
+          "pollingIntervalSeconds": { "type": "integer" },
+          "webhookUrl": { "type": ["string", "null"] },
+          "enabled": { "type": "boolean" },
+          "statusMap": {
+            "type": "object",
+            "additionalProperties": { "type": "string" }
+          },
+          "severityMap": {
+            "type": "object",
+            "additionalProperties": { "type": "string" }
+          }
+        }
+      },
+      "BridgeConnectionInput": {
+        "type": "object",
+        "required": ["name", "provider", "baseUrl", "authType", "syncDirection", "pollingIntervalSeconds", "enabled", "statusMap", "severityMap"],
+        "properties": {
+          "name": { "type": "string" },
+          "provider": { "$ref": "#/components/schemas/BridgeProvider" },
+          "workspaceSlug": { "type": ["string", "null"] },
+          "baseUrl": { "type": "string" },
+          "authType": { "type": "string" },
+          "username": { "type": ["string", "null"] },
+          "secret": { "type": ["string", "null"] },
+          "projectKey": { "type": ["string", "null"] },
+          "issueType": { "type": ["string", "null"] },
+          "syncDirection": { "$ref": "#/components/schemas/SyncDirection" },
+          "pollingIntervalSeconds": { "type": "integer" },
+          "enabled": { "type": "boolean" },
+          "statusMap": {
+            "type": "object",
+            "additionalProperties": { "type": "string" }
+          },
+          "severityMap": {
+            "type": "object",
+            "additionalProperties": { "type": "string" }
+          }
+        }
+      },
+      "BridgeTestResultDto": {
+        "type": "object",
+        "required": ["ok", "message", "availableStatuses", "availablePriorities"],
+        "properties": {
+          "ok": { "type": "boolean" },
+          "message": { "type": "string" },
+          "availableStatuses": { "type": "array", "items": { "type": "string" } },
+          "availablePriorities": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    }
+  }
+}
