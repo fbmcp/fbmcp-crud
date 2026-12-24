@@ -5,6 +5,7 @@ using Fbmcp.Crud.Hosting;
 using Fbmcp.Crud.Monitoring.Api;
 using Fbmcp.Crud.Monitoring.Api.Bridges;
 using Fbmcp.Crud.Monitoring.Data;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
 
 WebApplicationBuilder builder = WebApplication.CreateBuilder(args);
@@ -18,7 +19,11 @@ s.AddCrudHosting<MonitoringDbContext>(builder.Configuration, new CrudApiInfo(
     "fbmcp-crud monitoring incidents API",
     "Opt-in incident management for the Monitoring portal, with pluggable bridges to Jira and other ITSM systems."));
 
-s.AddDataProtection();
+IDataProtectionBuilder dp = s.AddDataProtection().SetApplicationName("fbmcp-crud-monitoring");
+if (builder.Configuration["Incidents:KeysDir"] is { Length: > 0 } keysDir)
+{
+    dp.PersistKeysToFileSystem(new DirectoryInfo(keysDir));
+}
 s.AddHttpClient("incident-bridge", c => c.Timeout = TimeSpan.FromSeconds(15));
 s.AddSingleton<SecretProtector>();
 s.AddSingleton<IIncidentBridge, JiraIncidentBridge>();

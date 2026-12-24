@@ -158,8 +158,8 @@ public sealed class BridgeSyncService(
 
         if (!string.IsNullOrWhiteSpace(change.CommentBody))
         {
-            // Loop prevention: skip comments originated by daph or already ingested by externalCommentId.
-            bool isEcho = change.CommentBody.Contains(" via daph]", StringComparison.Ordinal);
+            // Loop prevention: skip comments originated by the portal or already ingested by externalCommentId.
+            bool isEcho = change.CommentBody.Contains(" via Monitoring Portal]", StringComparison.Ordinal);
             bool exists = !string.IsNullOrEmpty(change.CommentId) &&
                           incident.Timeline.Any(t => t.ExternalCommentId == change.CommentId);
             if (!isEcho && !exists)

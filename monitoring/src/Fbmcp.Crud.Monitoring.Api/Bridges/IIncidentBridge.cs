@@ -199,7 +199,7 @@ public sealed class JiraIncidentBridge(IHttpClientFactory httpFactory) : IIncide
                     new
                     {
                         type = "paragraph",
-                        content = new object[] { new { type = "text", text = $"[{entry.AuthorName} via daph] {entry.Body}" } },
+                        content = new object[] { new { type = "text", text = $"[{entry.AuthorName} via Monitoring Portal] {entry.Body}" } },
                     },
                 },
             },
