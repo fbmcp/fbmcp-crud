@@ -47,7 +47,7 @@ internal sealed class TestAuthApiClient() : AuthApiClient(
 /// <summary>
 /// The API on its own throwaway database. The server is FBMCP_CRUD_TEST_POSTGRES (default: localhost).
 /// </summary>
-public sealed class ApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
+public class ApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
 {
     public static readonly JsonSerializerOptions Json = Options();
 
@@ -78,6 +78,12 @@ public sealed class ApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
             s.RemoveAll<AuthApiClient>();
             s.AddSingleton<AuthApiClient, TestAuthApiClient>();
         });
+        Configure(builder);
+    }
+
+    /// <summary>What a kind of test adds to the host.</summary>
+    protected virtual void Configure(IWebHostBuilder builder)
+    {
     }
 
     public async Task InitializeAsync()

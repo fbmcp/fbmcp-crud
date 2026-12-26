@@ -13,8 +13,15 @@ public sealed class RealEstateDbContext(DbContextOptions<RealEstateDbContext> op
 {
     public DbSet<House> Houses => Set<House>();
     public DbSet<Booking> Bookings => Set<Booking>();
+    public DbSet<Tenancy> Tenancies => Set<Tenancy>();
+    public DbSet<NightPrice> Prices => Set<NightPrice>();
     public DbSet<MaintenanceTask> Maintenance => Set<MaintenanceTask>();
     public DbSet<LedgerEntry> Ledger => Set<LedgerEntry>();
+    public DbSet<ChannelLink> Channels => Set<ChannelLink>();
+    public DbSet<ChannelChange> ChannelChanges => Set<ChannelChange>();
+    public DbSet<ChannelOwner> ChannelOwners => Set<ChannelOwner>();
+    public DbSet<ChannelAccount> ChannelAccounts => Set<ChannelAccount>();
+    public DbSet<ChannelRequest> ChannelRequests => Set<ChannelRequest>();
 
     protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
     {
@@ -22,9 +29,10 @@ public sealed class RealEstateDbContext(DbContextOptions<RealEstateDbContext> op
         configurationBuilder.Properties<decimal>().HavePrecision(14, 2);
         foreach (Type e in new[]
                  {
-                     typeof(PropertyType), typeof(Tenure), typeof(RentalMode), typeof(BookingChannel), typeof(BookingStatus),
+                     typeof(PropertyType), typeof(SizeUnit), typeof(Tenure), typeof(RentalMode), typeof(BookingChannel), typeof(BookingStatus),
                      typeof(MaintenanceCategory), typeof(MaintenancePriority), typeof(MaintenanceStatus), typeof(Recurrence),
-                     typeof(LedgerKind), typeof(LedgerCategory),
+                     typeof(LedgerKind), typeof(LedgerCategory), typeof(ChannelLinkState), typeof(ChannelChangeKind),
+                     typeof(ChannelRequestKind),
                  })
         {
             configurationBuilder.Properties(e).HaveConversion<string>().HaveMaxLength(32);
@@ -42,11 +50,18 @@ public sealed class RealEstateDbContext(DbContextOptions<RealEstateDbContext> op
             e.Property(x => x.Name).HasMaxLength(200);
             e.Property(x => x.Address).HasMaxLength(400);
             e.Property(x => x.Postcode).HasMaxLength(16);
+            e.Property(x => x.PlaceId).HasMaxLength(100);
+            e.Property(x => x.Currency).HasMaxLength(3);
             e.Property(x => x.Neighbourhood).HasMaxLength(100);
             e.Property(x => x.City).HasMaxLength(100);
             e.Property(x => x.Country).HasMaxLength(100);
             e.Property(x => x.Notes).HasMaxLength(4000);
+            e.Property(x => x.TimeZone).HasMaxLength(64);
+            e.Property(x => x.ContactEmail).HasMaxLength(254);
+            e.Property(x => x.ContactPhone).HasMaxLength(40);
             e.HasIndex(x => new { x.OwnerId, x.Archived });
+            e.HasMany(x => x.Tenancies).WithOne(x => x.House).HasForeignKey(x => x.HouseId).OnDelete(DeleteBehavior.Cascade);
+            e.HasMany(x => x.Prices).WithOne(x => x.House).HasForeignKey(x => x.HouseId).OnDelete(DeleteBehavior.Cascade);
             e.HasMany(x => x.Bookings).WithOne(x => x.House).HasForeignKey(x => x.HouseId).OnDelete(DeleteBehavior.Cascade);
             e.HasMany(x => x.Maintenance).WithOne(x => x.House).HasForeignKey(x => x.HouseId).OnDelete(DeleteBehavior.Cascade);
             e.HasMany(x => x.Ledger).WithOne(x => x.House).HasForeignKey(x => x.HouseId).OnDelete(DeleteBehavior.Cascade);
@@ -58,8 +73,32 @@ public sealed class RealEstateDbContext(DbContextOptions<RealEstateDbContext> op
             e.Property(x => x.GuestName).HasMaxLength(200);
             e.Property(x => x.Notes).HasMaxLength(4000);
             e.Ignore(x => x.Nights);
+            e.Property(x => x.ExternalId).HasMaxLength(64);
+            e.Property(x => x.RevisionId).HasMaxLength(64);
+            e.Property(x => x.Source).HasMaxLength(100);
+            e.Property(x => x.ReservationCode).HasMaxLength(100);
+            e.Property(x => x.Currency).HasMaxLength(3);
+            e.Property(x => x.PlatformNotes).HasMaxLength(4000);
+            e.Property(x => x.GuestEmail).HasMaxLength(254);
+            e.Property(x => x.GuestPhone).HasMaxLength(64);
             e.HasIndex(x => new { x.HouseId, x.CheckIn });
+            e.HasIndex(x => x.ExternalId).IsUnique();
             e.ToTable(t => t.HasCheckConstraint("ck_bookings_dates", "check_out > check_in"));
+        });
+
+        modelBuilder.Entity<Tenancy>(e =>
+        {
+            e.HasKey(x => x.Id);
+            e.Property(x => x.TenantName).HasMaxLength(200);
+            e.Property(x => x.Notes).HasMaxLength(4000);
+            e.HasIndex(x => new { x.HouseId, x.StartsOn });
+            e.ToTable(t => t.HasCheckConstraint("ck_tenancies_dates", "ends_on > starts_on"));
+        });
+
+        modelBuilder.Entity<NightPrice>(e =>
+        {
+            e.ToTable("night_prices");
+            e.HasKey(x => new { x.HouseId, x.Night });
         });
 
         modelBuilder.Entity<MaintenanceTask>(e =>
@@ -79,6 +118,59 @@ public sealed class RealEstateDbContext(DbContextOptions<RealEstateDbContext> op
             e.Property(x => x.Description).HasMaxLength(400);
             e.HasIndex(x => new { x.HouseId, x.Date });
             e.HasIndex(x => x.MaintenanceTaskId);
+            // A month's rent is paid once.
+            e.HasIndex(x => new { x.TenancyId, x.RentMonth }).IsUnique();
+            e.HasOne<Tenancy>().WithMany().HasForeignKey(x => x.TenancyId).OnDelete(DeleteBehavior.SetNull);
+        });
+
+        modelBuilder.Entity<ChannelLink>(e =>
+        {
+            e.ToTable("channel_links");
+            e.HasKey(x => x.HouseId);
+            e.HasOne(x => x.House).WithOne().HasForeignKey<ChannelLink>(x => x.HouseId).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.PropertyId).HasMaxLength(64);
+            e.Property(x => x.RoomTypeId).HasMaxLength(64);
+            e.Property(x => x.RatePlanId).HasMaxLength(64);
+            e.Property(x => x.SendError).HasMaxLength(500);
+            e.Property(x => x.ReceiveError).HasMaxLength(500);
+            e.HasIndex(x => x.PropertyId).IsUnique();
+        });
+
+        modelBuilder.Entity<ChannelChange>(e =>
+        {
+            e.ToTable("channel_changes", t => t.HasCheckConstraint("ck_channel_changes_nights", "\"to\" > \"from\""));
+            e.HasKey(x => x.Id);
+            e.HasOne(x => x.House).WithMany().HasForeignKey(x => x.HouseId).OnDelete(DeleteBehavior.Cascade);
+            e.HasIndex(x => new { x.HouseId, x.Kind });
+        });
+
+        modelBuilder.Entity<ChannelOwner>(e =>
+        {
+            e.ToTable("channel_owners");
+            e.HasKey(x => x.OwnerId);
+            e.Property(x => x.OwnerId).HasMaxLength(200);
+            e.Property(x => x.GroupId).HasMaxLength(64);
+        });
+
+        modelBuilder.Entity<ChannelAccount>(e =>
+        {
+            e.ToTable("channel_accounts");
+            e.HasKey(x => new { x.HouseId, x.ExternalId });
+            e.HasOne(x => x.House).WithMany().HasForeignKey(x => x.HouseId).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.ExternalId).HasMaxLength(64);
+            e.Property(x => x.Platform).HasMaxLength(100);
+            e.Property(x => x.Error).HasMaxLength(500);
+        });
+
+        modelBuilder.Entity<ChannelRequest>(e =>
+        {
+            e.ToTable("channel_requests");
+            e.HasKey(x => x.Id);
+            e.HasOne(x => x.House).WithMany().HasForeignKey(x => x.HouseId).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.Id).HasMaxLength(64);
+            e.Property(x => x.GuestName).HasMaxLength(200);
+            e.Property(x => x.Currency).HasMaxLength(3);
+            e.Property(x => x.BookingId).HasMaxLength(64);
         });
     }
 }

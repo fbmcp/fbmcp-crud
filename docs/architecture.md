@@ -8,6 +8,7 @@ flowchart LR
   daph["daph<br/>My houses"] -- "Bearer token<br/>/api/v1" --> re["real-estate API"]
   re -. "token checks<br/>audience fbmcp-crud" .-> a["fbmcp-a"]
   re --> pg1[("fbmcp_crud_real_estate")]
+  re <-- "free nights and prices out,<br/>bookings in" --> cx["Channex<br/>(Airbnb, Booking.com…)"]
   ho["hotels API<br/>(skeleton)"] --> pg2[("fbmcp_crud_hotels")]
   sc["schools API<br/>(skeleton)"] --> pg3[("fbmcp_crud_schools")]
   subgraph shared["Fbmcp.Crud.Hosting"]
@@ -34,6 +35,8 @@ flowchart LR
 3. The endpoint checks its input with `Checks`; a bad input is a 400 problem with an `errors` map.
 4. Every row has an owner, the token's `sub`. A query always filters on it, so another user's row is a 404, for admins
    too.
+   The one address outside this group is real estate's `channel-events`, which Channex calls with a shared secret. It reads
+   nothing and answers nothing; it only makes the worker look for bookings sooner.
 5. Errors are RFC 7807 problem details. JSON enums are kebab case, and numbers are numbers only.
 
 There is no license check: the portal checks its license, and fbmcp-crud holds the user's own records only.
@@ -46,7 +49,8 @@ There is no license check: the portal checks its license, and fbmcp-crud holds t
 ## Settings
 
 Sections: `ConnectionStrings:Database`, `Database:MigrateOnStartup`, `Auth` (fbmcp-a's URL, client and audience),
-`Cors:Origins` and `RateLimit:ApiPerMinute`.
+`Cors:Origins` and `RateLimit:ApiPerMinute`. Real estate also has `Channex` (`ApiKey`, `BaseUrl`, `WebhookSecret`): the
+[booking platforms](../real-estate/README.md#booking-platforms). Without a key it makes no calls outside.
 
 ## Deployment
 

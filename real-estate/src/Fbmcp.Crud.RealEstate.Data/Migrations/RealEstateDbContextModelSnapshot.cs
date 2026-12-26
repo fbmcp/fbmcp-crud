@@ -47,6 +47,16 @@ namespace Fbmcp.Crud.RealEstate.Data.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("created_at");
 
+                    b.Property<string>("Currency")
+                        .HasMaxLength(3)
+                        .HasColumnType("character varying(3)")
+                        .HasColumnName("currency");
+
+                    b.Property<string>("ExternalId")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("external_id");
+
                     b.Property<decimal>("Fees")
                         .HasPrecision(14, 2)
                         .HasColumnType("numeric(14,2)")
@@ -56,6 +66,312 @@ namespace Fbmcp.Crud.RealEstate.Data.Migrations
                         .HasPrecision(14, 2)
                         .HasColumnType("numeric(14,2)")
                         .HasColumnName("gross_amount");
+
+                    b.Property<string>("GuestEmail")
+                        .HasMaxLength(254)
+                        .HasColumnType("character varying(254)")
+                        .HasColumnName("guest_email");
+
+                    b.Property<string>("GuestName")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("guest_name");
+
+                    b.Property<string>("GuestPhone")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("guest_phone");
+
+                    b.Property<int?>("Guests")
+                        .HasColumnType("integer")
+                        .HasColumnName("guests");
+
+                    b.Property<Guid>("HouseId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("house_id");
+
+                    b.Property<string>("Notes")
+                        .HasMaxLength(4000)
+                        .HasColumnType("character varying(4000)")
+                        .HasColumnName("notes");
+
+                    b.Property<string>("PlatformNotes")
+                        .HasMaxLength(4000)
+                        .HasColumnType("character varying(4000)")
+                        .HasColumnName("platform_notes");
+
+                    b.Property<string>("ReservationCode")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("reservation_code");
+
+                    b.Property<DateTimeOffset?>("RevisionAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("revision_at");
+
+                    b.Property<string>("RevisionId")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("revision_id");
+
+                    b.Property<string>("Source")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("source");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("status");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.HasKey("Id")
+                        .HasName("pk_bookings");
+
+                    b.HasIndex("ExternalId")
+                        .IsUnique()
+                        .HasDatabaseName("ix_bookings_external_id");
+
+                    b.HasIndex("HouseId", "CheckIn")
+                        .HasDatabaseName("ix_bookings_house_id_check_in");
+
+                    b.ToTable("bookings", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_bookings_dates", "check_out > check_in");
+                        });
+                });
+
+            modelBuilder.Entity("Fbmcp.Crud.RealEstate.Data.ChannelAccount", b =>
+                {
+                    b.Property<Guid>("HouseId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("house_id");
+
+                    b.Property<string>("ExternalId")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("external_id");
+
+                    b.Property<bool>("Active")
+                        .HasColumnType("boolean")
+                        .HasColumnName("active");
+
+                    b.Property<string>("Error")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("error");
+
+                    b.Property<DateTimeOffset?>("ImportedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("imported_at");
+
+                    b.Property<string>("Platform")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("platform");
+
+                    b.Property<bool>("WrongAmount")
+                        .HasColumnType("boolean")
+                        .HasColumnName("wrong_amount");
+
+                    b.HasKey("HouseId", "ExternalId")
+                        .HasName("pk_channel_accounts");
+
+                    b.ToTable("channel_accounts", (string)null);
+                });
+
+            modelBuilder.Entity("Fbmcp.Crud.RealEstate.Data.ChannelChange", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<int>("Attempts")
+                        .HasColumnType("integer")
+                        .HasColumnName("attempts");
+
+                    b.Property<DateOnly>("From")
+                        .HasColumnType("date")
+                        .HasColumnName("from");
+
+                    b.Property<Guid>("HouseId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("house_id");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("kind");
+
+                    b.Property<DateTimeOffset?>("RetryAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("retry_at");
+
+                    b.Property<DateOnly>("To")
+                        .HasColumnType("date")
+                        .HasColumnName("to");
+
+                    b.HasKey("Id")
+                        .HasName("pk_channel_changes");
+
+                    b.HasIndex("HouseId", "Kind")
+                        .HasDatabaseName("ix_channel_changes_house_id_kind");
+
+                    b.ToTable("channel_changes", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_channel_changes_nights", "\"to\" > \"from\"");
+                        });
+                });
+
+            modelBuilder.Entity("Fbmcp.Crud.RealEstate.Data.ChannelLink", b =>
+                {
+                    b.Property<Guid>("HouseId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("house_id");
+
+                    b.Property<int>("Attempts")
+                        .HasColumnType("integer")
+                        .HasColumnName("attempts");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<bool>("DetailsChanged")
+                        .HasColumnType("boolean")
+                        .HasColumnName("details_changed");
+
+                    b.Property<DateOnly?>("FullOn")
+                        .HasColumnType("date")
+                        .HasColumnName("full_on");
+
+                    b.Property<bool>("Grouped")
+                        .HasColumnType("boolean")
+                        .HasColumnName("grouped");
+
+                    b.Property<DateTimeOffset?>("LastCheckedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("last_checked_at");
+
+                    b.Property<DateTimeOffset?>("LastReceivedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("last_received_at");
+
+                    b.Property<DateTimeOffset?>("LastSentAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("last_sent_at");
+
+                    b.Property<DateTimeOffset?>("LiveAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("live_at");
+
+                    b.Property<bool>("NightsHeld")
+                        .HasColumnType("boolean")
+                        .HasColumnName("nights_held");
+
+                    b.Property<string>("PropertyId")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("property_id");
+
+                    b.Property<string>("RatePlanId")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("rate_plan_id");
+
+                    b.Property<string>("ReceiveError")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("receive_error");
+
+                    b.Property<DateTimeOffset?>("RetryAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("retry_at");
+
+                    b.Property<string>("RoomTypeId")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("room_type_id");
+
+                    b.Property<string>("SendError")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("send_error");
+
+                    b.Property<string>("State")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("state");
+
+                    b.HasKey("HouseId")
+                        .HasName("pk_channel_links");
+
+                    b.HasIndex("PropertyId")
+                        .IsUnique()
+                        .HasDatabaseName("ix_channel_links_property_id");
+
+                    b.ToTable("channel_links", (string)null);
+                });
+
+            modelBuilder.Entity("Fbmcp.Crud.RealEstate.Data.ChannelOwner", b =>
+                {
+                    b.Property<string>("OwnerId")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("owner_id");
+
+                    b.Property<string>("GroupId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("group_id");
+
+                    b.HasKey("OwnerId")
+                        .HasName("pk_channel_owners");
+
+                    b.ToTable("channel_owners", (string)null);
+                });
+
+            modelBuilder.Entity("Fbmcp.Crud.RealEstate.Data.ChannelRequest", b =>
+                {
+                    b.Property<string>("Id")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("id");
+
+                    b.Property<decimal?>("Amount")
+                        .HasPrecision(14, 2)
+                        .HasColumnType("numeric(14,2)")
+                        .HasColumnName("amount");
+
+                    b.Property<string>("BookingId")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("booking_id");
+
+                    b.Property<DateOnly?>("CheckIn")
+                        .HasColumnType("date")
+                        .HasColumnName("check_in");
+
+                    b.Property<DateOnly?>("CheckOut")
+                        .HasColumnType("date")
+                        .HasColumnName("check_out");
+
+                    b.Property<string>("Currency")
+                        .HasMaxLength(3)
+                        .HasColumnType("character varying(3)")
+                        .HasColumnName("currency");
 
                     b.Property<string>("GuestName")
                         .IsRequired()
@@ -71,31 +387,23 @@ namespace Fbmcp.Crud.RealEstate.Data.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("house_id");
 
-                    b.Property<string>("Notes")
-                        .HasMaxLength(4000)
-                        .HasColumnType("character varying(4000)")
-                        .HasColumnName("notes");
-
-                    b.Property<string>("Status")
+                    b.Property<string>("Kind")
                         .IsRequired()
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)")
-                        .HasColumnName("status");
+                        .HasColumnName("kind");
 
-                    b.Property<DateTimeOffset>("UpdatedAt")
+                    b.Property<DateTimeOffset>("MadeAt")
                         .HasColumnType("timestamp with time zone")
-                        .HasColumnName("updated_at");
+                        .HasColumnName("made_at");
 
                     b.HasKey("Id")
-                        .HasName("pk_bookings");
+                        .HasName("pk_channel_requests");
 
-                    b.HasIndex("HouseId", "CheckIn")
-                        .HasDatabaseName("ix_bookings_house_id_check_in");
+                    b.HasIndex("HouseId")
+                        .HasDatabaseName("ix_channel_requests_house_id");
 
-                    b.ToTable("bookings", null, t =>
-                        {
-                            t.HasCheckConstraint("ck_bookings_dates", "check_out > check_in");
-                        });
+                    b.ToTable("channel_requests", (string)null);
                 });
 
             modelBuilder.Entity("Fbmcp.Crud.RealEstate.Data.House", b =>
@@ -128,6 +436,16 @@ namespace Fbmcp.Crud.RealEstate.Data.Migrations
                         .HasColumnType("character varying(100)")
                         .HasColumnName("city");
 
+                    b.Property<string>("ContactEmail")
+                        .HasMaxLength(254)
+                        .HasColumnType("character varying(254)")
+                        .HasColumnName("contact_email");
+
+                    b.Property<string>("ContactPhone")
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)")
+                        .HasColumnName("contact_phone");
+
                     b.Property<string>("Country")
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)")
@@ -136,6 +454,33 @@ namespace Fbmcp.Crud.RealEstate.Data.Migrations
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("created_at");
+
+                    b.Property<string>("Currency")
+                        .IsRequired()
+                        .HasMaxLength(3)
+                        .HasColumnType("character varying(3)")
+                        .HasColumnName("currency");
+
+                    b.Property<decimal?>("CurrentValue")
+                        .HasPrecision(14, 2)
+                        .HasColumnType("numeric(14,2)")
+                        .HasColumnName("current_value");
+
+                    b.Property<double?>("Latitude")
+                        .HasColumnType("double precision")
+                        .HasColumnName("latitude");
+
+                    b.Property<double?>("Longitude")
+                        .HasColumnType("double precision")
+                        .HasColumnName("longitude");
+
+                    b.Property<int?>("MaxGuests")
+                        .HasColumnType("integer")
+                        .HasColumnName("max_guests");
+
+                    b.Property<int?>("MinNights")
+                        .HasColumnType("integer")
+                        .HasColumnName("min_nights");
 
                     b.Property<decimal?>("MonthlyRent")
                         .HasPrecision(14, 2)
@@ -169,6 +514,11 @@ namespace Fbmcp.Crud.RealEstate.Data.Migrations
                         .HasColumnType("character varying(200)")
                         .HasColumnName("owner_id");
 
+                    b.Property<string>("PlaceId")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("place_id");
+
                     b.Property<string>("Postcode")
                         .IsRequired()
                         .HasMaxLength(16)
@@ -190,6 +540,12 @@ namespace Fbmcp.Crud.RealEstate.Data.Migrations
                         .HasColumnType("character varying(32)")
                         .HasColumnName("rental_mode");
 
+                    b.Property<string>("SizeUnit")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("size_unit");
+
                     b.Property<int?>("SquareFeet")
                         .HasColumnType("integer")
                         .HasColumnName("square_feet");
@@ -199,6 +555,11 @@ namespace Fbmcp.Crud.RealEstate.Data.Migrations
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)")
                         .HasColumnName("tenure");
+
+                    b.Property<string>("TimeZone")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("time_zone");
 
                     b.Property<string>("Type")
                         .IsRequired()
@@ -268,6 +629,14 @@ namespace Fbmcp.Crud.RealEstate.Data.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("maintenance_task_id");
 
+                    b.Property<DateOnly?>("RentMonth")
+                        .HasColumnType("date")
+                        .HasColumnName("rent_month");
+
+                    b.Property<Guid?>("TenancyId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("tenancy_id");
+
                     b.Property<DateTimeOffset>("UpdatedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("updated_at");
@@ -280,6 +649,10 @@ namespace Fbmcp.Crud.RealEstate.Data.Migrations
 
                     b.HasIndex("HouseId", "Date")
                         .HasDatabaseName("ix_ledger_entries_house_id_date");
+
+                    b.HasIndex("TenancyId", "RentMonth")
+                        .IsUnique()
+                        .HasDatabaseName("ix_ledger_entries_tenancy_id_rent_month");
 
                     b.ToTable("ledger_entries", null, t =>
                         {
@@ -373,6 +746,95 @@ namespace Fbmcp.Crud.RealEstate.Data.Migrations
                     b.ToTable("maintenance_tasks", (string)null);
                 });
 
+            modelBuilder.Entity("Fbmcp.Crud.RealEstate.Data.NightPrice", b =>
+                {
+                    b.Property<Guid>("HouseId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("house_id");
+
+                    b.Property<DateOnly>("Night")
+                        .HasColumnType("date")
+                        .HasColumnName("night");
+
+                    b.Property<int?>("MinNights")
+                        .HasColumnType("integer")
+                        .HasColumnName("min_nights");
+
+                    b.Property<decimal?>("Price")
+                        .HasPrecision(14, 2)
+                        .HasColumnType("numeric(14,2)")
+                        .HasColumnName("price");
+
+                    b.HasKey("HouseId", "Night")
+                        .HasName("pk_night_prices");
+
+                    b.ToTable("night_prices", (string)null);
+                });
+
+            modelBuilder.Entity("Fbmcp.Crud.RealEstate.Data.Tenancy", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<decimal?>("Deposit")
+                        .HasPrecision(14, 2)
+                        .HasColumnType("numeric(14,2)")
+                        .HasColumnName("deposit");
+
+                    b.Property<DateOnly?>("EndsOn")
+                        .HasColumnType("date")
+                        .HasColumnName("ends_on");
+
+                    b.Property<Guid>("HouseId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("house_id");
+
+                    b.Property<decimal>("MonthlyRent")
+                        .HasPrecision(14, 2)
+                        .HasColumnType("numeric(14,2)")
+                        .HasColumnName("monthly_rent");
+
+                    b.Property<string>("Notes")
+                        .HasMaxLength(4000)
+                        .HasColumnType("character varying(4000)")
+                        .HasColumnName("notes");
+
+                    b.Property<int>("RentDay")
+                        .HasColumnType("integer")
+                        .HasColumnName("rent_day");
+
+                    b.Property<DateOnly>("StartsOn")
+                        .HasColumnType("date")
+                        .HasColumnName("starts_on");
+
+                    b.Property<string>("TenantName")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("tenant_name");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.HasKey("Id")
+                        .HasName("pk_tenancies");
+
+                    b.HasIndex("HouseId", "StartsOn")
+                        .HasDatabaseName("ix_tenancies_house_id_starts_on");
+
+                    b.ToTable("tenancies", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_tenancies_dates", "ends_on > starts_on");
+                        });
+                });
+
             modelBuilder.Entity("Fbmcp.Crud.RealEstate.Data.Booking", b =>
                 {
                     b.HasOne("Fbmcp.Crud.RealEstate.Data.House", "House")
@@ -385,6 +847,54 @@ namespace Fbmcp.Crud.RealEstate.Data.Migrations
                     b.Navigation("House");
                 });
 
+            modelBuilder.Entity("Fbmcp.Crud.RealEstate.Data.ChannelAccount", b =>
+                {
+                    b.HasOne("Fbmcp.Crud.RealEstate.Data.House", "House")
+                        .WithMany()
+                        .HasForeignKey("HouseId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_channel_accounts_houses_house_id");
+
+                    b.Navigation("House");
+                });
+
+            modelBuilder.Entity("Fbmcp.Crud.RealEstate.Data.ChannelChange", b =>
+                {
+                    b.HasOne("Fbmcp.Crud.RealEstate.Data.House", "House")
+                        .WithMany()
+                        .HasForeignKey("HouseId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_channel_changes_houses_house_id");
+
+                    b.Navigation("House");
+                });
+
+            modelBuilder.Entity("Fbmcp.Crud.RealEstate.Data.ChannelLink", b =>
+                {
+                    b.HasOne("Fbmcp.Crud.RealEstate.Data.House", "House")
+                        .WithOne()
+                        .HasForeignKey("Fbmcp.Crud.RealEstate.Data.ChannelLink", "HouseId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_channel_links_houses_house_id");
+
+                    b.Navigation("House");
+                });
+
+            modelBuilder.Entity("Fbmcp.Crud.RealEstate.Data.ChannelRequest", b =>
+                {
+                    b.HasOne("Fbmcp.Crud.RealEstate.Data.House", "House")
+                        .WithMany()
+                        .HasForeignKey("HouseId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_channel_requests_houses_house_id");
+
+                    b.Navigation("House");
+                });
+
             modelBuilder.Entity("Fbmcp.Crud.RealEstate.Data.LedgerEntry", b =>
                 {
                     b.HasOne("Fbmcp.Crud.RealEstate.Data.House", "House")
@@ -393,6 +903,12 @@ namespace Fbmcp.Crud.RealEstate.Data.Migrations
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired()
                         .HasConstraintName("fk_ledger_entries_houses_house_id");
+
+                    b.HasOne("Fbmcp.Crud.RealEstate.Data.Tenancy", null)
+                        .WithMany()
+                        .HasForeignKey("TenancyId")
+                        .OnDelete(DeleteBehavior.SetNull)
+                        .HasConstraintName("fk_ledger_entries_tenancies_tenancy_id");
 
                     b.Navigation("House");
                 });
@@ -409,6 +925,30 @@ namespace Fbmcp.Crud.RealEstate.Data.Migrations
                     b.Navigation("House");
                 });
 
+            modelBuilder.Entity("Fbmcp.Crud.RealEstate.Data.NightPrice", b =>
+                {
+                    b.HasOne("Fbmcp.Crud.RealEstate.Data.House", "House")
+                        .WithMany("Prices")
+                        .HasForeignKey("HouseId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_night_prices_houses_house_id");
+
+                    b.Navigation("House");
+                });
+
+            modelBuilder.Entity("Fbmcp.Crud.RealEstate.Data.Tenancy", b =>
+                {
+                    b.HasOne("Fbmcp.Crud.RealEstate.Data.House", "House")
+                        .WithMany("Tenancies")
+                        .HasForeignKey("HouseId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_tenancies_houses_house_id");
+
+                    b.Navigation("House");
+                });
+
             modelBuilder.Entity("Fbmcp.Crud.RealEstate.Data.House", b =>
                 {
                     b.Navigation("Bookings");
@@ -416,6 +956,10 @@ namespace Fbmcp.Crud.RealEstate.Data.Migrations
                     b.Navigation("Ledger");
 
                     b.Navigation("Maintenance");
+
+                    b.Navigation("Prices");
+
+                    b.Navigation("Tenancies");
                 });
 #pragma warning restore 612, 618
         }

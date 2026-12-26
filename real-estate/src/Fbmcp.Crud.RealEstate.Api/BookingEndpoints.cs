@@ -3,19 +3,23 @@
 
 using System.Security.Claims;
 using Fbmcp.Crud.Hosting;
+using Fbmcp.Crud.RealEstate.Api.Channels;
 using Fbmcp.Crud.RealEstate.Data;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 
 namespace Fbmcp.Crud.RealEstate.Api;
 
 /// <summary>
-/// The stays of one house. Two bookings that are not cancelled may not share a night: the second is 409.
+/// The stays of one house. A booking that is not cancelled may not share a night with another one or with a tenancy: 409.
+/// A booking that came from a platform changes only there; here it takes the owner's notes.
 /// </summary>
 internal static class BookingEndpoints
 {
     public const int MaxNights = 366;
     public const int MaxListed = 2000;
+    private const int MaxNotes = 4000;
 
     public static void Map(RouteGroupBuilder api)
     {
@@ -24,6 +28,7 @@ internal static class BookingEndpoints
         g.MapPost("", Create).WithName("createBooking");
         g.MapPut("/{id:guid}", Update).WithName("updateBooking");
         g.MapDelete("/{id:guid}", Delete).WithName("deleteBooking");
+        g.MapGet("/{id:guid}/contact", Contact).WithName("getBookingContact");
     }
 
     /// <param name="from">Only stays that end after this day.</param>
@@ -45,7 +50,8 @@ internal static class BookingEndpoints
             q = q.Where(b => b.CheckIn < t);
         }
         List<Booking> rows = await q.OrderBy(b => b.CheckIn).Take(MaxListed).ToListAsync(ct);
-        return TypedResults.Ok(rows.Select(b => b.Dto()).ToList());
+        HashSet<Guid> doubled = await db.DoubleBooked(houseId, rows, ct);
+        return TypedResults.Ok(rows.Select(b => b.Dto(doubled.Contains(b.Id))).ToList());
     }
 
     private static async Task<Results<Created<BookingDto>, ValidationProblem, NotFound, Conflict<string>>> Create(
@@ -60,7 +66,8 @@ internal static class BookingEndpoints
         {
             return TypedResults.NotFound();
         }
-        if (await Clash(db, houseId, null, body, ct) is { } clash)
+        await using IDbContextTransaction tx = await db.LockCalendar(houseId, ct);
+        if (body.Status != BookingStatus.Cancelled && await db.Clash(houseId, null, body.CheckIn, body.CheckOut, ct) is { } clash)
         {
             return TypedResults.Conflict(clash);
         }
@@ -68,59 +75,85 @@ internal static class BookingEndpoints
         var b = new Booking { Id = Guid.CreateVersion7(), HouseId = houseId, CreatedAt = now };
         Apply(b, body, now);
         db.Bookings.Add(b);
+        await db.QueueNights(houseId, b.CheckIn, b.CheckOut, ct);
         await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
         return TypedResults.Created($"/api/v1/houses/{houseId}/bookings/{b.Id}", b.Dto());
     }
 
+    /// <summary>Replaces the booking. Of a platform's booking (one with a <c>source</c>) only the notes are replaced.</summary>
     private static async Task<Results<Ok<BookingDto>, ValidationProblem, NotFound, Conflict<string>>> Update(
         Guid houseId, Guid id, BookingInput body, ClaimsPrincipal user, RealEstateDbContext db, TimeProvider time, CancellationToken ct)
     {
-        Checks checks = Check(body);
+        if (!await db.Owns(user, houseId, ct))
+        {
+            return TypedResults.NotFound();
+        }
+        await using IDbContextTransaction tx = await db.LockCalendar(houseId, ct);
+        if (await db.Bookings.FirstOrDefaultAsync(b => b.Id == id && b.HouseId == houseId, ct) is not { } b)
+        {
+            return TypedResults.NotFound();
+        }
+        bool platform = b.ExternalId is not null;
+        Checks checks = platform ? new Checks().MaxLength("notes", body.Notes, MaxNotes) : Check(body);
         if (!checks.Ok)
         {
             return checks.Problem();
         }
-        if (!await db.Owns(user, houseId, ct)
-            || await db.Bookings.FirstOrDefaultAsync(b => b.Id == id && b.HouseId == houseId, ct) is not { } b)
+        if (platform)
         {
-            return TypedResults.NotFound();
+            b.Notes = Notes(body);
+            b.UpdatedAt = time.GetUtcNow();
         }
-        if (await Clash(db, houseId, id, body, ct) is { } clash)
+        else
         {
-            return TypedResults.Conflict(clash);
+            // Nights it already holds stay its own, also when a platform sold them too: its other details can change.
+            bool more = b.Status == BookingStatus.Cancelled || body.CheckIn < b.CheckIn || body.CheckOut > b.CheckOut;
+            if (more && body.Status != BookingStatus.Cancelled && await db.Clash(houseId, id, body.CheckIn, body.CheckOut, ct) is { } clash)
+            {
+                return TypedResults.Conflict(clash);
+            }
+            await db.QueueNights(houseId, b.CheckIn, b.CheckOut, ct);
+            Apply(b, body, time.GetUtcNow());
+            await db.QueueNights(houseId, b.CheckIn, b.CheckOut, ct);
         }
-        Apply(b, body, time.GetUtcNow());
         await db.SaveChangesAsync(ct);
-        return TypedResults.Ok(b.Dto());
+        bool doubled = (await db.DoubleBooked(houseId, [b], ct)).Contains(b.Id);
+        await tx.CommitAsync(ct);
+        return TypedResults.Ok(b.Dto(doubled));
     }
 
-    private static async Task<Results<NoContent, NotFound>> Delete(
+    /// <summary>Deletes a booking that was entered here. A platform's booking is cancelled there: 409.</summary>
+    private static async Task<Results<NoContent, NotFound, Conflict<string>>> Delete(
         Guid houseId, Guid id, ClaimsPrincipal user, RealEstateDbContext db, CancellationToken ct)
     {
         if (!await db.Owns(user, houseId, ct))
         {
             return TypedResults.NotFound();
         }
-        int n = await db.Bookings.Where(b => b.Id == id && b.HouseId == houseId).ExecuteDeleteAsync(ct);
-        return n == 0 ? TypedResults.NotFound() : TypedResults.NoContent();
+        await using IDbContextTransaction tx = await db.LockCalendar(houseId, ct);
+        if (await db.Bookings.FirstOrDefaultAsync(b => b.Id == id && b.HouseId == houseId, ct) is not { } b)
+        {
+            return TypedResults.NotFound();
+        }
+        if (b.ExternalId is not null)
+        {
+            return TypedResults.Conflict($"This booking belongs to {b.Source}. Cancel it there.");
+        }
+        db.Bookings.Remove(b);
+        await db.QueueNights(houseId, b.CheckIn, b.CheckOut, ct);
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+        return TypedResults.NoContent();
     }
 
-    /// <summary>Why <paramref name="i"/> cannot be booked, or null. A cancelled booking blocks nothing.</summary>
-    private static async Task<string?> Clash(RealEstateDbContext db, Guid houseId, Guid? self, BookingInput i, CancellationToken ct)
-    {
-        if (i.Status == BookingStatus.Cancelled)
-        {
-            return null;
-        }
-        Booking? other = await db.Bookings.AsNoTracking()
-            .Where(b => b.HouseId == houseId && b.Id != self && b.Status != BookingStatus.Cancelled
-                        && b.CheckIn < i.CheckOut && i.CheckIn < b.CheckOut)
-            .OrderBy(b => b.CheckIn)
-            .FirstOrDefaultAsync(ct);
-        return other is null
-            ? null
-            : $"These nights overlap the booking of {other.GuestName} ({other.CheckIn:yyyy-MM-dd} to {other.CheckOut:yyyy-MM-dd}).";
-    }
+    /// <summary>How to reach the guest and what they wrote, when the platform gave it. It is apart from the booking, so lists never carry it.</summary>
+    private static async Task<Results<Ok<BookingContactDto>, NotFound>> Contact(
+        Guid houseId, Guid id, ClaimsPrincipal user, RealEstateDbContext db, CancellationToken ct) =>
+        await db.Owns(user, houseId, ct)
+        && await db.Bookings.AsNoTracking().FirstOrDefaultAsync(b => b.Id == id && b.HouseId == houseId, ct) is { } b
+            ? TypedResults.Ok(new BookingContactDto(b.GuestEmail, b.GuestPhone, b.PlatformNotes))
+            : TypedResults.NotFound();
 
     private static Checks Check(BookingInput i) => new Checks()
         .Required("guestName", i.GuestName, 200)
@@ -132,7 +165,9 @@ internal static class BookingEndpoints
         .Range("grossAmount", i.GrossAmount, 0m, 10_000_000m)
         .Range("fees", i.Fees, 0m, 10_000_000m)
         .That(i.Fees <= i.GrossAmount, "fees", "Cannot be more than the gross amount.")
-        .MaxLength("notes", i.Notes, 4000);
+        .MaxLength("notes", i.Notes, MaxNotes);
+
+    private static string? Notes(BookingInput i) => string.IsNullOrWhiteSpace(i.Notes) ? null : i.Notes;
 
     private static void Apply(Booking b, BookingInput i, DateTimeOffset now)
     {
@@ -144,7 +179,7 @@ internal static class BookingEndpoints
         b.GrossAmount = i.GrossAmount;
         b.Fees = i.Fees;
         b.Status = i.Status;
-        b.Notes = string.IsNullOrWhiteSpace(i.Notes) ? null : i.Notes;
+        b.Notes = Notes(i);
         b.UpdatedAt = now;
     }
 }

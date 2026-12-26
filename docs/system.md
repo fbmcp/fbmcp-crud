@@ -24,7 +24,11 @@ flowchart LR
   crud -- "token checks" --> a["fbmcp-a"]
   a --> kc
   daph -- "market figures" --> c["fbmcp-c"]
+  crud <-- "free nights, prices<br/>and bookings" --> cx["Channex"]
 ```
 
 - fbmcp-c holds what agents ingest; fbmcp-crud holds what people type in. They never call each other.
-- daph joins them on the page: a house's page shows the median sale price of its postcode district, read from fbmcp-c.
+- fbmcp-crud calls one service outside: Channex, which passes free nights and prices to Airbnb and Booking.com, and
+  brings their bookings back. Only when it has a key, and only for the houses their owners put on the platforms.
+- daph joins them on the page: it asks fbmcp-c what homes in the same area, of the same type and size went for. That question
+  never says whose house it is.
