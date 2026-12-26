@@ -1,62 +1,92 @@
-# Architecture
+# Internal Architecture
 
-fbmcp-crud is one ASP.NET Core host per vertical (.NET 10), each in front of its own PostgreSQL database. The hosts
-share one library, `Fbmcp.Crud.Hosting`, so they sign in, limit and describe themselves the same way.
+`fbmcp-crud` is a multi-vertical .NET 10 repository where each domain vertical is an independent ASP.NET Core Minimal API and Entity Framework Core data layer built on top of one shared hosting library (`Fbmcp.Crud.Hosting`).
 
-```mermaid
-flowchart LR
-  daph["daph<br/>My houses"] -- "Bearer token<br/>/api/v1" --> re["real-estate API"]
-  re -. "token checks<br/>audience fbmcp-crud" .-> a["fbmcp-a"]
-  re --> pg1[("fbmcp_crud_real_estate")]
-  re <-- "free nights and prices out,<br/>bookings in" --> cx["Channex<br/>(Airbnb, Booking.com…)"]
-  ho["hotels API<br/>(skeleton)"] --> pg2[("fbmcp_crud_hotels")]
-  sc["schools API<br/>(skeleton)"] --> pg3[("fbmcp_crud_schools")]
-  subgraph shared["Fbmcp.Crud.Hosting"]
-    h["auth, CORS, rate limit,<br/>health, OpenAPI, checks"]
-  end
-  re --- shared
-  ho --- shared
-  sc --- shared
-```
+## Repository & Build Structure
 
-## Layout of a vertical
+- `global.json` pins SDK `10.0.100` (`rollForward: latestFeature`).
+- `Directory.Build.props` applies common build settings to every project:
+  - `TargetFramework=net10.0`, `LangVersion=latest`, `Nullable=enable`, `ImplicitUsings=enable`
+  - `TreatWarningsAsErrors=true`, `AnalysisLevel=latest-recommended`, `Deterministic=true`
+  - `Version=4.0.0`, `AspNetPatch=10.0.15`
+  - `FbmcpARoot` defaults to `$(MSBuildThisFileDirectory)../fbmcp-a` so `Fbmcp.Crud.Hosting` can reference `$(FbmcpARoot)/src/Fbmcp.Auth.Client/Fbmcp.Auth.Client.csproj`.
+- Each vertical has its own `.slnx` solution referencing `shared/Fbmcp.Crud.Hosting`, its `*.Api` project, its `*.Data` project, and its `*.Tests` project:
+  - `real-estate/Fbmcp.Crud.RealEstate.slnx`
+  - `monitoring/Fbmcp.Crud.Monitoring.slnx`
+  - `hotels/Fbmcp.Crud.Hotels.slnx`
+  - `schools/Fbmcp.Crud.Schools.slnx`
 
-- `src/*.Data`: the entities, the `DbContext` and the migrations. Tables and columns are snake case; enums are stored
-  as text.
-- `src/*.Api`: `Program.cs`, the contracts (request and response records), one endpoints class per resource, and any
-  services such as the real-estate `Summaries`.
-- `tests/*.Tests`: the API over a throwaway PostgreSQL database, with a fake token checker.
+Each `*.Api` project loads `appsettings.json` plus an optional `appsettings.Local.json` (`reloadOnChange: false`) and exposes `public partial class Program;` for `WebApplicationFactory<Program>` in tests.
 
-## Request path
+## Shared Hosting (`Fbmcp.Crud.Hosting`)
 
-1. The `/api/v1` group requires a signed-in user with at least the viewer role. fbmcp-a checks the token and its
-   audience (`fbmcp-crud`).
-2. Each user has a fixed-window rate limit (`RateLimit:ApiPerMinute`, default 600).
-3. The endpoint checks its input with `Checks`; a bad input is a 400 problem with an `errors` map.
-4. Every row has an owner, the token's `sub`. A query always filters on it, so another user's row is a 404, for admins
-   too.
-   The one address outside this group is real estate's `channel-events`, which Channex calls with a shared secret. It reads
-   nothing and answers nothing; it only makes the worker look for bookings sooner.
-5. Errors are RFC 7807 problem details. JSON enums are kebab case, and numbers are numbers only.
+`shared/Fbmcp.Crud.Hosting/CrudHost.cs` and `Checks.cs` centralize cross-cutting concerns across all verticals:
 
-There is no license check: the portal checks its license, and fbmcp-crud holds the user's own records only.
+1. **JSON Serialization (`CrudHost.ConfigureJson`)**:
+   - Uses `JsonNumberHandling.Strict` (numbers are not accepted as JSON strings).
+   - Registers `JsonStringEnumConverter(JsonNamingPolicy.KebabCaseLower)` so enums serialize as kebab-case strings unless overridden by `[JsonStringEnumMemberName]`.
+2. **Authentication (`Fbmcp.Auth.Client`)**:
+   - `AddFbmcpAuth(config)` registers bearer authentication delegating token introspection to `fbmcp-a`.
+   - Configured via `Auth:ServiceUrl`, `Auth:ServiceSecret`, and `Auth:Audience` (default `fbmcp-crud`).
+   - `ClaimsPrincipal.OwnerId()` extracts `principal.User().UserId` (Keycloak subject) and throws `InvalidOperationException` if empty.
+3. **CORS (`PortalCors = "portal"`)**:
+   - Reads allowed origins from `Cors:Origins` (`string[]`).
+   - Allows any header and any method, and exposes the `Location` response header.
+   - Applied only to the `/api/v1` route group.
+4. **Rate Limiting (`RateLimitPolicy = "portal-user"`)**:
+   - Fixed-window limiter configured by `RateLimit:ApiPerMinute` (default `600`, minimum `1`), window `1 minute`, `QueueLimit = 0`.
+   - Partitioned by `AuthClaims.Subject`, falling back to `RemoteIpAddress`, then `"anonymous"`.
+   - Runs after `UseAuthentication()` and `UseAuthorization()` so limits apply per signed-in user.
+   - Returns HTTP `429 Too Many Requests` with `Retry-After: 60`.
+5. **Health Checks**:
+   - `/health/live` — liveness probe (`Predicate = _ => false`, no dependency checks).
+   - `/health/ready` — readiness probe running `DatabaseHealthCheck<TContext>` (`db.Database.CanConnectAsync`).
+6. **OpenAPI (`DocumentName = "crud"`)**:
+   - Mapped at `/openapi/{documentName}.json` (`/openapi/crud.json`) and protected by `AuthPolicies.Viewer`.
+   - Declares HTTP bearer security scheme (`bearer`).
+7. **Base Route Group (`/api/v1`)**:
+   - `UseCrudHostingAsync<TContext>()` returns a `RouteGroupBuilder` for `/api/v1` with `RequireCors(PortalCors)`, `RequireAuthorization(AuthPolicies.Viewer)`, `RequireRateLimiting(RateLimitPolicy)`, and problem responses for `401` and `403`.
+8. **Validation (`Checks`)**:
+   - Accumulates field-level errors (`Required`, `MaxLength`, `Range`, `Defined`, `That`, `Add`) and converts them to `TypedResults.ValidationProblem` (`400 Bad Request`, `application/problem+json`).
 
-## Health and OpenAPI
+## Persistence, Migrations, and Concurrency
 
-- `/health/live` answers when the process runs; `/health/ready` also reaches the database. Neither needs sign-in.
-- `/openapi/crud.json` describes the API and needs sign-in.
+All verticals use PostgreSQL via `Npgsql.EntityFrameworkCore.PostgreSQL` (`10.0.4`) and `EFCore.NamingConventions` (`10.0.1`):
 
-## Settings
+- **Naming**: Every `DbContext` calls `.UseNpgsql(connectionString).UseSnakeCaseNamingConvention()`.
+- **Primary keys**: Entities created by the APIs use `Guid.CreateVersion7()` for time-ordered UUIDs (except `ChannelChange` which uses `long`, `NightPrice` which uses composite `(HouseId, Night)`, `ChannelLink` which uses `HouseId`, `ChannelOwner` which uses `OwnerId`, `ChannelAccount` which uses `(HouseId, ExternalId)`, and `ChannelRequest` which uses Channex's string `Id`).
+- **Startup migrations**: Controlled by `Database:MigrateOnStartup` (default `false`). When `true`, `UseCrudHostingAsync<TContext>()` executes `Database.MigrateAsync()` before serving requests.
+- **Design-time migrations**: Every `*.Data` project includes a `DesignTimeFactory : IDesignTimeDbContextFactory<TContext>` so `dotnet ef migrations add` runs without connecting to a live database.
+- **Concurrency control**:
+  - `real-estate` uses PostgreSQL row-level locking (`SELECT 1 FROM houses WHERE id = {houseId} FOR NO KEY UPDATE` in `HouseCalendar.LockCalendar`) inside explicit transactions to serialize booking/tenancy/price/channel updates per house. It also uses PostgreSQL advisory locks (`pg_try_advisory_lock(0x4348_414E_4E45_58)` for single-instance `ChannelSync` rounds and `pg_advisory_xact_lock(hashtextextended(owner, 0))` for Channex owner group creation).
+  - `monitoring` uses optimistic concurrency on `Incident.Version` (`IsConcurrencyToken()`), returning `409 Conflict` when a `PATCH` supplies a stale version.
 
-Sections: `ConnectionStrings:Database`, `Database:MigrateOnStartup`, `Auth` (fbmcp-a's URL, client and audience),
-`Cors:Origins` and `RateLimit:ApiPerMinute`. Real estate also has `Channex` (`ApiKey`, `BaseUrl`, `WebhookSecret`): the
-[booking platforms](../real-estate/README.md#booking-platforms). Without a key it makes no calls outside.
+## Tenancy and Authorization Models
 
-## Deployment
+The verticals use two distinct scoping models:
 
-fbmcp-docker builds one image per vertical from `fbmcp-docker/fbmcp-crud/Dockerfile` (build args `VERTICAL` and
-`PROJECT`). Only real estate runs today, as `fbmcp-crud-real-estate` on port 5130, behind the proxy at
-`FBMCP_CRUD_URL`. Keycloak has a bearer-only client `fbmcp-crud`, and the portal client adds it to the token's
-audience.
+- **Per-owner isolation (`real-estate`, `hotels`)**: Every root record (`House`, `HotelProperty`) stores `OwnerId = user.OwnerId()`. All queries filter by `OwnerId`, and requests targeting another user's resource ID return `404 Not Found` rather than `403 Forbidden`. Any signed-in user (`AuthPolicies.Viewer`) can manage their own records.
+- **Role-based workspace access (`monitoring`)**: Incidents are scoped by `WorkspaceSlug`, and endpoints enforce `Fbmcp.Auth` role policies:
+  - `AuthPolicies.Viewer`: read config, summary, incident list, incident detail.
+  - `AuthPolicies.Operator`: create/update incidents, add comments, add/delete evidence, trigger manual bridge sync.
+  - `AuthPolicies.Admin`: update incident config, delete incidents, manage and test bridges.
 
-See [system.md](system.md) for the system around it.
+## Encryption, Secrets, and Webhooks
+
+- **`monitoring` bridge credentials**: `Program.cs` registers ASP.NET Core Data Protection with application name `"fbmcp-crud-monitoring"` and optionally persists keys to `Incidents:KeysDir` (`PersistKeysToFileSystem`). `SecretProtector` wraps a dedicated protector (`"fbmcp-crud.monitoring.bridge-secrets.v1"`) to encrypt `BridgeConnection.EncryptedSecret` at rest.
+- **`monitoring` inbound webhooks**: `POST /api/v1/incidents/bridges/{bridgeId:guid}/webhook` is mapped directly on `WebApplication` with `.AllowAnonymous().ExcludeFromDescription()`. `JiraIncidentBridge` checks `X-Hub-Signature` or `X-Fbmcp-Signature`, and `WebhookIncidentBridge` checks `X-Fbmcp-Signature`, using HMAC-SHA256 (`SecretProtector.ComputeHmacSha256Hex`) and constant-time comparison (`CryptographicOperations.FixedTimeEquals`).
+- **`real-estate` Channex client & webhook**:
+  - `ChannexOptions.Read` requires `Channex:BaseUrl` to be `https://` and `Channex:WebhookSecret` (when set) to be at least 32 characters.
+  - `ChannexClient` attaches the `user-api-key` header and disables HTTP redirects (`AllowAutoRedirect = false`) so the API key is never forwarded to another host.
+  - When both `Channex:ApiKey` and `Channex:WebhookSecret` are set, `POST /api/v1/channel-events` is mapped with `.AllowAnonymous().RequireRateLimiting(CrudHost.RateLimitPolicy).ExcludeFromDescription()`. It hashes `X-Channex-Webhook-Secret` with SHA-256 and compares it in constant time before waking `ChannelWorker`.
+
+## Background Workers
+
+- **`monitoring` (`OutboxWorker`)**: `BackgroundService` polling `SyncOutbox` every `Incidents:OutboxPollSeconds` seconds (default `5`, minimum `1`). Processes up to 20 pending items per cycle with exponential backoff (`2^attempts * 5` seconds, max 5 attempts).
+- **`real-estate` (`ChannelWorker`)**: Registered only when `Channex:ApiKey` is non-empty. Ticks every 2 seconds to check for webhook wake signals (`ChannelSignal`) or pending `ChannelChange` / `ChannelLink` work, and polls Channex every 1 minute for bookings, accounts, and guest requests.
+
+## OpenAPI Snapshots and Testing
+
+- Committed OpenAPI snapshots live at `real-estate/docs/api/real-estate.openapi.json` and `monitoring/docs/api/monitoring.openapi.json`.
+- `real-estate`, `hotels`, and `schools` integration tests use `WebApplicationFactory<Program>` with a per-fixture throwaway PostgreSQL database (`FBMCP_CRUD_TEST_POSTGRES`, default `Host=localhost`), `Database:MigrateOnStartup=true`, and an in-memory `TestAuthApiClient` accepting `test:{user}:{role,role}` tokens.
+- `monitoring` tests (`BridgeUnitTests.cs`) run unit tests for `SecretProtector`, `JiraIncidentBridge`, and `WebhookIncidentBridge` without external dependencies.
