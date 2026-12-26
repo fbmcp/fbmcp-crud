@@ -124,6 +124,8 @@ public sealed class Incident
     public string ReporterName { get; set; } = string.Empty;
     public string? PrimaryEntity { get; set; }
     public string? PrimaryWorkflowId { get; set; }
+    public string? AlertFingerprint { get; set; }
+    public bool AutoCreated { get; set; }
     public string TagsJson { get; set; } = "[]";
     public int Version { get; set; } = 1;
     public DateTimeOffset CreatedAt { get; set; }

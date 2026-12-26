@@ -570,7 +570,9 @@
           "createdAt": { "type": "string", "format": "date-time" },
           "updatedAt": { "type": "string", "format": "date-time" },
           "acknowledgedAt": { "type": ["string", "null"], "format": "date-time" },
-          "resolvedAt": { "type": ["string", "null"], "format": "date-time" }
+          "resolvedAt": { "type": ["string", "null"], "format": "date-time" },
+          "alertFingerprint": { "type": ["string", "null"] },
+          "autoCreated": { "type": "boolean" }
         }
       },
       "IncidentCreateInput": {
@@ -588,7 +590,9 @@
           "evidence": {
             "type": "array",
             "items": { "$ref": "#/components/schemas/IncidentEvidenceInput" }
-          }
+          },
+          "alertFingerprint": { "type": ["string", "null"] },
+          "autoCreated": { "type": "boolean" }
         }
       },
       "IncidentUpdateInput": {

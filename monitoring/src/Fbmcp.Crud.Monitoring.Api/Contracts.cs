@@ -53,7 +53,9 @@ public sealed record IncidentListItemDto(
     List<string> Tags,
     ExternalIssueLinkDto? External,
     DateTimeOffset CreatedAt,
-    DateTimeOffset UpdatedAt);
+    DateTimeOffset UpdatedAt,
+    string? AlertFingerprint = null,
+    bool AutoCreated = false);
 
 public sealed record IncidentSummaryDto(
     int OpenCount,
@@ -118,7 +120,9 @@ public sealed record IncidentDetailDto(
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt,
     DateTimeOffset? AcknowledgedAt,
-    DateTimeOffset? ResolvedAt);
+    DateTimeOffset? ResolvedAt,
+    string? AlertFingerprint = null,
+    bool AutoCreated = false);
 
 public sealed record IncidentCreateInput(
     string WorkspaceSlug,
@@ -129,7 +133,9 @@ public sealed record IncidentCreateInput(
     string? AssigneeName,
     List<string>? Tags,
     bool? SyncToBridge,
-    List<IncidentEvidenceInput>? Evidence);
+    List<IncidentEvidenceInput>? Evidence,
+    string? AlertFingerprint = null,
+    bool? AutoCreated = null);
 
 public sealed record IncidentUpdateInput(
     int Version,
@@ -251,7 +257,9 @@ internal static class Mapping
             ParseTags(i.TagsJson),
             i.ExternalLink.ToDto(),
             i.CreatedAt,
-            i.UpdatedAt);
+            i.UpdatedAt,
+            i.AlertFingerprint,
+            i.AutoCreated);
 
     public static IncidentEvidenceDto ToDto(this IncidentEvidence e) =>
         new(
@@ -298,7 +306,9 @@ internal static class Mapping
             i.CreatedAt,
             i.UpdatedAt,
             i.AcknowledgedAt,
-            i.ResolvedAt);
+            i.ResolvedAt,
+            i.AlertFingerprint,
+            i.AutoCreated);
 
     public static BridgeConnectionDto ToDto(this BridgeConnection b, string? webhookBaseUrl) =>
         new(

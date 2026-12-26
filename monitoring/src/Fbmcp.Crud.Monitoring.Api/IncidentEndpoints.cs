@@ -260,6 +260,25 @@ internal static class IncidentEndpoints
             return TypedResults.Conflict("Incident management is not enabled for this workspace.");
         }
 
+        string? fingerprint = string.IsNullOrWhiteSpace(body.AlertFingerprint) ? null : body.AlertFingerprint.Trim();
+        if (fingerprint is not null)
+        {
+            Incident? existing = await db.Incidents
+                .Include(i => i.Evidence)
+                .Include(i => i.Timeline)
+                .Include(i => i.ExternalLink)
+                .FirstOrDefaultAsync(i =>
+                    i.WorkspaceSlug == slug &&
+                    i.AlertFingerprint == fingerprint &&
+                    i.Status != IncidentStatus.Resolved &&
+                    i.Status != IncidentStatus.Closed, ct)
+                .ConfigureAwait(false);
+            if (existing is not null)
+            {
+                return TypedResults.Created($"/api/v1/incidents/{existing.Id:D}", existing.ToDetailDto());
+            }
+        }
+
         DateTimeOffset now = time.GetUtcNow();
         AuthUser user = principal.User();
         int nextSeq = (await db.Incidents
@@ -284,6 +303,8 @@ internal static class IncidentEndpoints
             ReporterName = string.IsNullOrWhiteSpace(user.UserName) ? user.UserId : user.UserName,
             PrimaryEntity = firstEv?.Entity,
             PrimaryWorkflowId = firstEv?.WorkflowId,
+            AlertFingerprint = fingerprint,
+            AutoCreated = body.AutoCreated ?? false,
             TagsJson = Mapping.SerializeJson(body.Tags ?? []),
             Version = 1,
             CreatedAt = now,

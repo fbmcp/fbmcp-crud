@@ -44,9 +44,11 @@ public sealed class MonitoringDbContext(DbContextOptions<MonitoringDbContext> op
             e.Property(x => x.ReporterName).HasMaxLength(200);
             e.Property(x => x.PrimaryEntity).HasMaxLength(200);
             e.Property(x => x.PrimaryWorkflowId).HasMaxLength(200);
+            e.Property(x => x.AlertFingerprint).HasMaxLength(64);
             e.Property(x => x.Version).IsConcurrencyToken();
             e.HasIndex(x => new { x.WorkspaceSlug, x.Key }).IsUnique();
             e.HasIndex(x => new { x.WorkspaceSlug, x.Status, x.Severity });
+            e.HasIndex(x => new { x.WorkspaceSlug, x.AlertFingerprint });
         });
 
         b.Entity<IncidentEvidence>(e =>

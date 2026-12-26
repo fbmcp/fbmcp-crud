@@ -197,6 +197,11 @@ namespace Fbmcp.Crud.Monitoring.Data.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("acknowledged_at");
 
+                    b.Property<string>("AlertFingerprint")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("alert_fingerprint");
+
                     b.Property<string>("AssigneeName")
                         .HasMaxLength(200)
                         .HasColumnType("character varying(200)")
@@ -206,6 +211,10 @@ namespace Fbmcp.Crud.Monitoring.Data.Migrations
                         .HasMaxLength(120)
                         .HasColumnType("character varying(120)")
                         .HasColumnName("assignee_user_id");
+
+                    b.Property<bool>("AutoCreated")
+                        .HasColumnType("boolean")
+                        .HasColumnName("auto_created");
 
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone")
@@ -288,6 +297,9 @@ namespace Fbmcp.Crud.Monitoring.Data.Migrations
 
                     b.HasKey("Id")
                         .HasName("pk_incidents");
+
+                    b.HasIndex("WorkspaceSlug", "AlertFingerprint")
+                        .HasDatabaseName("ix_incidents_workspace_slug_alert_fingerprint");
 
                     b.HasIndex("WorkspaceSlug", "Key")
                         .IsUnique()
