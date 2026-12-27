@@ -61,3 +61,7 @@ Tables (snake_case, `decimal` stored as `numeric(14,2)`, enums stored as strings
 - `GET /ledger?from={date}&to={date}` (`listAllLedger`) — Ledger entries across active houses for 1–366 days.
 - `GET /money?from={date}&to={date}` (`getMoney`) — Income, costs, net, monthly breakdown, category breakdowns, and per-house totals grouped by currency (most houses first) for 1–366 days. Confirmed bookings are prorated evenly per night (`(GrossAmount - Fees) / Nights`) when their currency matches the house currency.
 - `GET /summary?currency={code}` (`getPortfolioSummary`) and `GET /houses/{id:guid}/summary` (`getHouseSummary`) — Computes 12-month monthly figures, month/YTD income/costs/net, short-let occupancy (deduplicating double-booked nights), 12-full-month pre-mortgage ROI (for non-`OwnUse` houses with `PurchasePrice > 0`, positive income, and a first record before the 12-month window), upcoming items (next `30` days, max `50`, including check-ins/outs, move-ins/outs, unpaid rents, and open maintenance), overdue/due-soon (`14` days) task counts, and per-house cards with channel request/problem/double-booking counters.
+
+## Test of separate owners
+
+`SeparateOwnersTests` calls every `/api/v1` endpoint as a user who is not the owner of a house, and checks that no answer contains the house and that nothing in it changes. It reads the endpoints from the running host, so a new endpoint is tested without being listed.
