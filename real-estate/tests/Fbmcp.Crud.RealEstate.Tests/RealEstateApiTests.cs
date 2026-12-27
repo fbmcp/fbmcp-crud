@@ -95,7 +95,12 @@ public sealed class RealEstateApiTests(ApiFactory api) : IClassFixture<ApiFactor
         HttpClient c = api.As("crud-details");
         HouseDto h = await NewHouse(c, House() with
         {
-            Neighbourhood = " Kemptown ", City = "Brighton", Country = "United Kingdom", Bathrooms = 1, SquareFeet = 650, YearBuilt = 1890,
+            Neighbourhood = " Kemptown ",
+            City = "Brighton",
+            Country = "United Kingdom",
+            Bathrooms = 1,
+            SquareFeet = 650,
+            YearBuilt = 1890,
         });
         HouseDto read = await (await c.GetAsync($"/api/v1/houses/{h.Id}")).Read<HouseDto>();
         Assert.Equal("Kemptown", read.Neighbourhood);
@@ -116,8 +121,13 @@ public sealed class RealEstateApiTests(ApiFactory api) : IClassFixture<ApiFactor
         HttpClient c = api.As("crud-place");
         HouseDto h = await NewHouse(c, House() with
         {
-            Postcode = null, PlaceId = "dubai/marsa-dubai", Currency = "AED", SizeUnit = SizeUnit.SquareMetres, SquareFeet = 915,
-            CurrentValue = 1_900_000m, Type = PropertyType.Villa,
+            Postcode = null,
+            PlaceId = "dubai/marsa-dubai",
+            Currency = "AED",
+            SizeUnit = SizeUnit.SquareMetres,
+            SquareFeet = 915,
+            CurrentValue = 1_900_000m,
+            Type = PropertyType.Villa,
         });
         HouseDto read = await (await c.GetAsync($"/api/v1/houses/{h.Id}")).Read<HouseDto>();
         Assert.Equal(("", "", "dubai/marsa-dubai", "AED"), (read.Postcode, read.PostcodeDistrict, read.PlaceId, read.Currency));
@@ -576,7 +586,10 @@ public sealed class RealEstateApiTests(ApiFactory api) : IClassFixture<ApiFactor
     {
         var t = new Tenancy
         {
-            StartsOn = new(2026, 1, 31), EndsOn = new(2026, 4, 30), MonthlyRent = 500m, RentDay = 31,
+            StartsOn = new(2026, 1, 31),
+            EndsOn = new(2026, 4, 30),
+            MonthlyRent = 500m,
+            RentDay = 31,
             CreatedAt = new(2026, 1, 5, 0, 0, 0, TimeSpan.Zero),
         };
         Assert.Equal([new(2026, 1, 31), new(2026, 2, 28), new(2026, 3, 31)],
@@ -627,7 +640,13 @@ public sealed class RealEstateApiTests(ApiFactory api) : IClassFixture<ApiFactor
         HttpClient c = api.As("crud-listing");
         HouseInput full = House() with
         {
-            MinNights = 2, MaxGuests = 4, TimeZone = "Asia/Dubai", ContactEmail = "me@example.com", ContactPhone = "+971 1", Latitude = 25.0805, Longitude = 55.1403,
+            MinNights = 2,
+            MaxGuests = 4,
+            TimeZone = "Asia/Dubai",
+            ContactEmail = "me@example.com",
+            ContactPhone = "+971 1",
+            Latitude = 25.0805,
+            Longitude = 55.1403,
         };
         HouseDto h = await NewHouse(c, full);
         Assert.Equal((2, 4, "Asia/Dubai", "me@example.com", "+971 1", 25.0805, 55.1403),

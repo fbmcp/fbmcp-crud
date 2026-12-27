@@ -47,8 +47,16 @@ internal sealed class BusyChannex : HttpMessageHandler
         string id = Guid.NewGuid().ToString("N");
         var a = new JsonObject
         {
-            ["id"] = id, ["property_id"] = property, ["booking_id"] = "b" + id, ["ota_name"] = "Airbnb", ["status"] = "new",
-            ["arrival_date"] = Day(night), ["departure_date"] = Day(night.AddDays(1)), ["amount"] = "100", ["ota_commission"] = "0", ["currency"] = "EUR",
+            ["id"] = id,
+            ["property_id"] = property,
+            ["booking_id"] = "b" + id,
+            ["ota_name"] = "Airbnb",
+            ["status"] = "new",
+            ["arrival_date"] = Day(night),
+            ["departure_date"] = Day(night.AddDays(1)),
+            ["amount"] = "100",
+            ["ota_commission"] = "0",
+            ["currency"] = "EUR",
             ["inserted_at"] = DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.ffffff", CultureInfo.InvariantCulture),
         };
         lock (_lock)

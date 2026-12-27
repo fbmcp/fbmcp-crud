@@ -25,6 +25,12 @@ Follow these rules whenever you read, modify, or document `fbmcp-crud`.
 - `monitoring/` — `Fbmcp.Crud.Monitoring.slnx` (`Api`, `Data`, `Tests`, `docs/api/monitoring.openapi.json`).
 - `hotels/` — `Fbmcp.Crud.Hotels.slnx` (`Api`, `Data`, `Tests`).
 - `schools/` — `Fbmcp.Crud.Schools.slnx` (`Api`, `Data`, `Tests`).
+- `.github/` — Release pipeline (`workflows/release.yml`), its tests and packages (`workflows/ci.yml`), and the pinned `fbmcp-a` tag (`dependencies.env`).
+
+## Format and Lint
+
+- Run `scripts/lint.sh --fix` after every change; `scripts/lint.sh` must pass. The release pipeline runs it as the `lint` job, and `.githooks/pre-commit` runs it before a commit in clones where `git config core.hooksPath .githooks` is set.
+- The same `scripts/lint.sh` is used in every repository of the suite, with fixed tool versions. It skips vendored and generated files.
 
 ## Build, Test, and Migration Commands
 

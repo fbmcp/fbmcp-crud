@@ -134,8 +134,12 @@ internal static class MaintenanceEndpoints
             {
                 linked = new LedgerEntry
                 {
-                    Id = Guid.CreateVersion7(), HouseId = t.HouseId, MaintenanceTaskId = t.Id, CreatedAt = now,
-                    Kind = LedgerKind.Expense, Category = LedgerCategory.Maintenance,
+                    Id = Guid.CreateVersion7(),
+                    HouseId = t.HouseId,
+                    MaintenanceTaskId = t.Id,
+                    CreatedAt = now,
+                    Kind = LedgerKind.Expense,
+                    Category = LedgerCategory.Maintenance,
                 };
                 db.Ledger.Add(linked);
             }
@@ -154,10 +158,19 @@ internal static class MaintenanceEndpoints
         {
             next = new MaintenanceTask
             {
-                Id = Guid.CreateVersion7(), HouseId = t.HouseId, Title = t.Title, Category = t.Category,
-                Priority = t.Priority, DueDate = NextDue(t.DueDate, t.Recurrence, t.CompletedOn!.Value),
-                Status = MaintenanceStatus.Planned, Vendor = t.Vendor, EstimatedCost = t.EstimatedCost,
-                Recurrence = t.Recurrence, Notes = t.Notes, CreatedAt = now, UpdatedAt = now,
+                Id = Guid.CreateVersion7(),
+                HouseId = t.HouseId,
+                Title = t.Title,
+                Category = t.Category,
+                Priority = t.Priority,
+                DueDate = NextDue(t.DueDate, t.Recurrence, t.CompletedOn!.Value),
+                Status = MaintenanceStatus.Planned,
+                Vendor = t.Vendor,
+                EstimatedCost = t.EstimatedCost,
+                Recurrence = t.Recurrence,
+                Notes = t.Notes,
+                CreatedAt = now,
+                UpdatedAt = now,
             };
             db.Maintenance.Add(next);
         }

@@ -91,3 +91,13 @@ The verticals use two distinct scoping models:
 - Committed OpenAPI snapshots live at `real-estate/docs/api/real-estate.openapi.json` and `monitoring/docs/api/monitoring.openapi.json`.
 - `real-estate`, `hotels`, and `schools` integration tests use `WebApplicationFactory<Program>` with a per-fixture throwaway PostgreSQL database (`FBMCP_CRUD_TEST_POSTGRES`, default `Host=localhost`), `Database:MigrateOnStartup=true`, and an in-memory `TestAuthApiClient` accepting `test:{user}:{role,role}` tokens.
 - `monitoring` tests (`BridgeUnitTests.cs`) run unit tests for `SecretProtector`, `JiraIncidentBridge`, and `WebhookIncidentBridge` without external dependencies.
+
+## Releases
+
+Pushing a tag `vX.Y.Z` starts `.github/workflows/release.yml`; branch pushes and pull requests start nothing.
+
+1. `version` fails unless the tag equals the version in `Directory.Build.props`.
+2. `ci` (`.github/workflows/ci.yml`) tests all four verticals against PostgreSQL 17 on Linux x64 and arm64. It then publishes self-contained builds of the `real-estate` and `monitoring` APIs as `fbmcp-crud-<vertical>-X.Y.Z-<platform>.tar.gz` for `linux-x64` and `linux-arm64`. Each package holds the vertical's OpenAPI snapshot and `LICENSE`. `hotels` and `schools` are tested but not packaged.
+3. `publish` checks the package names, writes `fbmcp-crud-X.Y.Z-SHA256SUMS.txt`, and creates the GitHub release with every package.
+
+`ci.yml` checks out `fbmcp-a` at the tag `FBMCP_A_REF` pinned in `.github/dependencies.env`. The optional secret `FBMCP_REPOS_TOKEN` gives access to it when that repository is private.

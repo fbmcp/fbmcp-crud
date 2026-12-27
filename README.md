@@ -49,6 +49,14 @@ To regenerate the committed OpenAPI snapshot for `real-estate` (`real-estate/doc
 FBMCP_CRUD_UPDATE_OPENAPI=1 dotnet test real-estate/Fbmcp.Crud.RealEstate.slnx --filter The_OpenAPI_document_has_named_operations_and_string_enums
 ```
 
+## Format and Lint
+
+```bash
+scripts/lint.sh                        # check every source file (needs uv)
+scripts/lint.sh --fix                  # fix what the tools can fix
+git config core.hooksPath .githooks    # once per clone: run the check before every commit
+```
+
 ## Documentation
 
 All architecture and feature documentation lives in `docs/`. Start at [index.md](./index.md).

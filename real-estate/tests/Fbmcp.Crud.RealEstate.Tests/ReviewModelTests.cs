@@ -40,7 +40,12 @@ public sealed class ReviewModelTests
                 db.Houses.Add(new House { Id = house, OwnerId = "user-host", Name = "Seaside flat", Address = "1 Shore Road", Postcode = "", Currency = "EUR", CreatedAt = now, UpdatedAt = now });
                 db.Reviews.AddRange(reviews.Select((r, i) => new Review
                 {
-                    Id = r!["id"]!.ToString(), HouseId = house, Platform = "Airbnb", Text = r["t"]!.GetValue<string>(), WrittenAt = now.AddMinutes(-i), Scores = "{}",
+                    Id = r!["id"]!.ToString(),
+                    HouseId = house,
+                    Platform = "Airbnb",
+                    Text = r["t"]!.GetValue<string>(),
+                    WrittenAt = now.AddMinutes(-i),
+                    Scores = "{}",
                 }));
                 await db.SaveChangesAsync();
             });

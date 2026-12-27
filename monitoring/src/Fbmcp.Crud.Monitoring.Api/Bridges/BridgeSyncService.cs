@@ -254,61 +254,61 @@ public sealed class BridgeSyncService(
             switch (item.Operation)
             {
                 case OutboxOperation.Create:
-                {
-                    ExternalIssueRef created = await adapter.CreateIssueAsync(incident, bridge, secret, portalBaseUrl, ct).ConfigureAwait(false);
-                    if (incident.ExternalLink is null)
                     {
-                        db.ExternalLinks.Add(new ExternalIssueLink
+                        ExternalIssueRef created = await adapter.CreateIssueAsync(incident, bridge, secret, portalBaseUrl, ct).ConfigureAwait(false);
+                        if (incident.ExternalLink is null)
                         {
-                            Id = Guid.CreateVersion7(),
-                            IncidentId = incident.Id,
-                            BridgeId = bridge.Id,
-                            Provider = bridge.Provider,
-                            ExternalId = created.ExternalId,
-                            ExternalKey = created.ExternalKey,
-                            ExternalUrl = created.ExternalUrl,
-                            ExternalStatusRaw = created.ExternalStatusRaw,
-                            SyncState = SyncState.Synced,
-                            LastSyncedAt = now,
-                        });
+                            db.ExternalLinks.Add(new ExternalIssueLink
+                            {
+                                Id = Guid.CreateVersion7(),
+                                IncidentId = incident.Id,
+                                BridgeId = bridge.Id,
+                                Provider = bridge.Provider,
+                                ExternalId = created.ExternalId,
+                                ExternalKey = created.ExternalKey,
+                                ExternalUrl = created.ExternalUrl,
+                                ExternalStatusRaw = created.ExternalStatusRaw,
+                                SyncState = SyncState.Synced,
+                                LastSyncedAt = now,
+                            });
+                        }
+                        else
+                        {
+                            incident.ExternalLink.ExternalId = created.ExternalId;
+                            incident.ExternalLink.ExternalKey = created.ExternalKey;
+                            incident.ExternalLink.ExternalUrl = created.ExternalUrl;
+                            incident.ExternalLink.ExternalStatusRaw = created.ExternalStatusRaw;
+                            incident.ExternalLink.SyncState = SyncState.Synced;
+                            incident.ExternalLink.LastSyncedAt = now;
+                            incident.ExternalLink.LastSyncError = null;
+                        }
+                        break;
                     }
-                    else
-                    {
-                        incident.ExternalLink.ExternalId = created.ExternalId;
-                        incident.ExternalLink.ExternalKey = created.ExternalKey;
-                        incident.ExternalLink.ExternalUrl = created.ExternalUrl;
-                        incident.ExternalLink.ExternalStatusRaw = created.ExternalStatusRaw;
-                        incident.ExternalLink.SyncState = SyncState.Synced;
-                        incident.ExternalLink.LastSyncedAt = now;
-                        incident.ExternalLink.LastSyncError = null;
-                    }
-                    break;
-                }
                 case OutboxOperation.Update:
                 case OutboxOperation.Transition:
-                {
-                    if (incident.ExternalLink is { } link)
                     {
-                        await adapter.UpdateIssueAsync(incident, link, bridge, secret, ct).ConfigureAwait(false);
-                        link.SyncState = SyncState.Synced;
-                        link.LastSyncedAt = now;
-                        link.LastSyncError = null;
+                        if (incident.ExternalLink is { } link)
+                        {
+                            await adapter.UpdateIssueAsync(incident, link, bridge, secret, ct).ConfigureAwait(false);
+                            link.SyncState = SyncState.Synced;
+                            link.LastSyncedAt = now;
+                            link.LastSyncError = null;
+                        }
+                        break;
                     }
-                    break;
-                }
                 case OutboxOperation.Comment:
-                {
-                    if (incident.ExternalLink is { } link &&
-                        Guid.TryParse(item.PayloadJson.Trim('"'), out Guid entryId) &&
-                        incident.Timeline.FirstOrDefault(t => t.Id == entryId) is { } entry)
                     {
-                        await adapter.AddCommentAsync(incident, link, entry, bridge, secret, ct).ConfigureAwait(false);
-                        link.SyncState = SyncState.Synced;
-                        link.LastSyncedAt = now;
-                        link.LastSyncError = null;
+                        if (incident.ExternalLink is { } link &&
+                            Guid.TryParse(item.PayloadJson.Trim('"'), out Guid entryId) &&
+                            incident.Timeline.FirstOrDefault(t => t.Id == entryId) is { } entry)
+                        {
+                            await adapter.AddCommentAsync(incident, link, entry, bridge, secret, ct).ConfigureAwait(false);
+                            link.SyncState = SyncState.Synced;
+                            link.LastSyncedAt = now;
+                            link.LastSyncError = null;
+                        }
+                        break;
                     }
-                    break;
-                }
             }
 
             item.Status = OutboxStatus.Completed;

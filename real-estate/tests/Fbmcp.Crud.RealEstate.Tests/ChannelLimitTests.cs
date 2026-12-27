@@ -44,13 +44,27 @@ public sealed class ChannelLimitTests
             {
                 db.Houses.Add(new House
                 {
-                    Id = ids[i], OwnerId = "user-host", Name = $"House {i}", Address = "1 Shore Road", RentalMode = RentalMode.ShortLet, NightlyRate = 100m,
-                    Currency = "EUR", TimeZone = "Europe/Athens", CreatedAt = api.Time.Now, UpdatedAt = api.Time.Now,
+                    Id = ids[i],
+                    OwnerId = "user-host",
+                    Name = $"House {i}",
+                    Address = "1 Shore Road",
+                    RentalMode = RentalMode.ShortLet,
+                    NightlyRate = 100m,
+                    Currency = "EUR",
+                    TimeZone = "Europe/Athens",
+                    CreatedAt = api.Time.Now,
+                    UpdatedAt = api.Time.Now,
                 });
                 db.Channels.Add(new ChannelLink
                 {
-                    HouseId = ids[i], State = ChannelLinkState.Open, PropertyId = P(i), RoomTypeId = "r" + i, RatePlanId = "t" + i,
-                    LiveAt = api.Time.Now, NextFullAt = api.Time.Now.AddDays(1), CreatedAt = api.Time.Now,
+                    HouseId = ids[i],
+                    State = ChannelLinkState.Open,
+                    PropertyId = P(i),
+                    RoomTypeId = "r" + i,
+                    RatePlanId = "t" + i,
+                    LiveAt = api.Time.Now,
+                    NextFullAt = api.Time.Now.AddDays(1),
+                    CreatedAt = api.Time.Now,
                 });
                 api.Channex.Properties[P(i)] = [];
                 api.Channex.RoomTypes["r" + i] = [];

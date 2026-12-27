@@ -1,0 +1,116 @@
+# Copyright (c) 2026 Ioannis Brant-Ioannidis
+# SPDX-License-Identifier: MIT
+
+# Tests the four APIs against PostgreSQL 17, on Linux x64 and arm64, then packages the two the suite ships
+# (real-estate and monitoring) for both (uploaded as the dist-all artifact). Pure .NET, so both platforms are
+# published from one runner. Every package is self-contained: no .NET is needed to run it.
+#
+# It runs only as the ci stage of release.yml, when a vX.Y.Z tag is pushed. Nothing else starts it.
+name: ci
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: The release version (X.Y.Z), used in the package names.
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - run: scripts/lint.sh
+
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v5
+      - name: Read the pinned sibling tags
+        run: |
+          grep -E '^[A-Z_]+=' .github/dependencies.env >> "$GITHUB_ENV"
+          echo "FbmcpARoot=$GITHUB_WORKSPACE/fbmcp-a" >> "$GITHUB_ENV"
+      # The APIs compile in fbmcp-a's client library. FBMCP_REPOS_TOKEN is only needed if fbmcp-a is private.
+      - uses: actions/checkout@v5
+        with:
+          repository: fbmcp/fbmcp-a
+          ref: ${{ env.FBMCP_A_REF }}
+          path: fbmcp-a
+          token: ${{ secrets.FBMCP_REPOS_TOKEN || github.token }}
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Test
+        env:
+          FBMCP_CRUD_TEST_POSTGRES: Host=localhost;Username=postgres;Password=postgres
+        run: |
+          for solution in real-estate/Fbmcp.Crud.RealEstate monitoring/Fbmcp.Crud.Monitoring \
+            hotels/Fbmcp.Crud.Hotels schools/Fbmcp.Crud.Schools; do
+            dotnet test "$solution.slnx" -c Release
+          done
+
+  package:
+    needs: test
+    runs-on: ubuntu-24.04
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Read the pinned sibling tags
+        run: |
+          grep -E '^[A-Z_]+=' .github/dependencies.env >> "$GITHUB_ENV"
+          echo "FbmcpARoot=$GITHUB_WORKSPACE/fbmcp-a" >> "$GITHUB_ENV"
+      # The APIs compile in fbmcp-a's client library. FBMCP_REPOS_TOKEN is only needed if fbmcp-a is private.
+      - uses: actions/checkout@v5
+        with:
+          repository: fbmcp/fbmcp-a
+          ref: ${{ env.FBMCP_A_REF }}
+          path: fbmcp-a
+          token: ${{ secrets.FBMCP_REPOS_TOKEN || github.token }}
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Publish
+        run: |
+          mkdir -p dist out
+          for spec in real-estate:Fbmcp.Crud.RealEstate.Api monitoring:Fbmcp.Crud.Monitoring.Api; do
+            vertical="${spec%%:*}"
+            project="${spec#*:}"
+            for platform in linux-x64 linux-arm64; do
+              name="fbmcp-crud-$vertical-$VERSION-$platform"
+              dotnet publish "$vertical/src/$project" -c Release -r "$platform" --self-contained \
+                -p:Version="$VERSION" -p:DebugType=none -o "out/$name"
+              cp LICENSE "$vertical/docs/api/$vertical.openapi.json" "out/$name/"
+              tar -C out -czf "dist/$name.tar.gz" "$name"
+            done
+          done
+      - uses: actions/upload-artifact@v5
+        with:
+          name: dist-all
+          path: dist/*
+          if-no-files-found: error

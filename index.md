@@ -9,7 +9,7 @@ Map of all documentation files in `fbmcp-crud`.
 
 ## Architecture
 
-- [docs/architecture.md](./docs/architecture.md) — Internal architecture of `Fbmcp.Crud.Hosting`, per-vertical project layout, PostgreSQL/EF Core conventions, authentication, secret protection, and background workers.
+- [docs/architecture.md](./docs/architecture.md) — Internal architecture of `Fbmcp.Crud.Hosting`, per-vertical project layout, PostgreSQL/EF Core conventions, authentication, secret protection, background workers, and releases.
 - [docs/system-architecture.md](./docs/system-architecture.md) — How `fbmcp-crud` fits into `fbmcp-suite`, including ports, databases, network boundaries, auth flow with `fbmcp-a`, and consumers (`daph`, `fbmcp-c`, `fbmcp-houses-mcp`).
 
 ## Features
