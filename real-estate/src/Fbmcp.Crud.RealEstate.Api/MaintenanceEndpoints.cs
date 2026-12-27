@@ -3,6 +3,7 @@
 
 using System.Security.Claims;
 using Fbmcp.Crud.Hosting;
+using Fbmcp.Crud.RealEstate.Api.Reviews;
 using Fbmcp.Crud.RealEstate.Data;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.EntityFrameworkCore;
@@ -15,8 +16,6 @@ namespace Fbmcp.Crud.RealEstate.Api;
 /// </summary>
 internal static class MaintenanceEndpoints
 {
-    public const int MaxListed = 2000;
-
     public static void Map(RouteGroupBuilder api)
     {
         RouteGroupBuilder g = api.MapGroup("/houses/{houseId:guid}/maintenance").WithTags("Maintenance");
@@ -26,10 +25,18 @@ internal static class MaintenanceEndpoints
         g.MapDelete("/{id:guid}", Delete).WithName("deleteMaintenance");
     }
 
+    /// <summary>A house's tasks: the open ones, the first due first, then the others, the latest first.</summary>
     /// <param name="open">True: only planned and in-progress tasks.</param>
-    private static async Task<Results<Ok<List<MaintenanceDto>>, NotFound>> List(
-        Guid houseId, bool? open, ClaimsPrincipal user, RealEstateDbContext db, TimeProvider time, CancellationToken ct)
+    /// <param name="page">From 1.</param>
+    /// <param name="pageSize">1 to 500; absent: 100.</param>
+    private static async Task<Results<Ok<PageOf<MaintenanceDto>>, ValidationProblem, NotFound>> List(
+        Guid houseId, bool? open, int? page, int? pageSize, ClaimsPrincipal user, RealEstateDbContext db, TimeProvider time, CancellationToken ct)
     {
+        Checks checks = Paging.Check(page, pageSize);
+        if (!checks.Ok)
+        {
+            return checks.Problem();
+        }
         if (!await db.Owns(user, houseId, ct))
         {
             return TypedResults.NotFound();
@@ -39,9 +46,12 @@ internal static class MaintenanceEndpoints
         {
             q = q.Where(t => t.Status == MaintenanceStatus.Planned || t.Status == MaintenanceStatus.InProgress);
         }
-        List<MaintenanceTask> rows = await q.OrderBy(t => t.DueDate).ThenBy(t => t.Title).Take(MaxListed).ToListAsync(ct);
+        (List<MaintenanceTask> rows, int total) = await q
+            .OrderBy(t => t.Status == MaintenanceStatus.Planned || t.Status == MaintenanceStatus.InProgress ? 0 : 1)
+            .ThenBy(t => t.Status == MaintenanceStatus.Planned || t.Status == MaintenanceStatus.InProgress ? t.DueDate : (DateOnly?)null)
+            .ThenByDescending(t => t.DueDate).ThenBy(t => t.Title).ThenBy(t => t.Id).PageAsync(page, pageSize, ct);
         DateOnly today = time.Today();
-        return TypedResults.Ok(rows.Select(t => t.Dto(today)).ToList());
+        return TypedResults.Ok(new PageOf<MaintenanceDto>([.. rows.Select(t => t.Dto(today))], total));
     }
 
     private static async Task<Results<Created<MaintenanceSaved>, ValidationProblem, NotFound>> Create(
@@ -111,6 +121,8 @@ internal static class MaintenanceEndpoints
         t.ActualCost = i.ActualCost;
         t.CompletedOn = i.Status == MaintenanceStatus.Done ? i.CompletedOn ?? today : null;
         t.Recurrence = i.Recurrence;
+        // A form that does not know of it must not take it off.
+        t.ReviewTopic = ReviewTopics.Clean(i.ReviewTopic) ?? t.ReviewTopic;
         t.Notes = string.IsNullOrWhiteSpace(i.Notes) ? null : i.Notes;
         t.UpdatedAt = now;
 
@@ -182,5 +194,6 @@ internal static class MaintenanceEndpoints
         .MaxLength("vendor", i.Vendor, 200)
         .Range("estimatedCost", i.EstimatedCost, 0m, 100_000_000m)
         .Range("actualCost", i.ActualCost, 0m, 100_000_000m)
-        .MaxLength("notes", i.Notes, 4000);
+        .MaxLength("notes", i.Notes, 4000)
+        .MaxLength("reviewTopic", i.ReviewTopic, ReviewTopics.MaxLength);
 }

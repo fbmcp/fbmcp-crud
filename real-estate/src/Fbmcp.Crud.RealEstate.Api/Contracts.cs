@@ -261,7 +261,8 @@ public sealed record MaintenanceInput(
     decimal? ActualCost,
     DateOnly? CompletedOn,
     Recurrence Recurrence,
-    string? Notes);
+    string? Notes,
+    string? ReviewTopic = null);
 
 /// <param name="Overdue">Still open and due before today.</param>
 public sealed record MaintenanceDto(
@@ -280,7 +281,8 @@ public sealed record MaintenanceDto(
     string? Notes,
     bool Overdue,
     DateTimeOffset CreatedAt,
-    DateTimeOffset UpdatedAt);
+    DateTimeOffset UpdatedAt,
+    string? ReviewTopic);
 
 /// <param name="Next">The next task of a recurring one, made because this save marked it done.</param>
 public sealed record MaintenanceSaved(MaintenanceDto Task, MaintenanceDto? Next);
@@ -357,6 +359,9 @@ public sealed record RoiFigures(
 /// <param name="Requests">Guests at the platforms who wait for an answer.</param>
 /// <param name="DoubleBookings">Nights to come, or stays now, that two guests hold: how many bookings are part of it.</param>
 /// <param name="ChannelProblem">Something with the platforms needs the owner or keeps failing.</param>
+/// <param name="UrgentReviews">Reviews of the last 30 days that tell of a danger the owner has not dealt with.</param>
+/// <param name="ReviewProblems">What guests keep complaining about and no open task is for, the most complaints first.</param>
+/// <param name="RepliesReady">Replies to reviews that wait to be read and posted.</param>
 public sealed record HouseFigures(
     Guid Id,
     string Name,
@@ -376,7 +381,10 @@ public sealed record HouseFigures(
     string? PlaceId,
     int Requests,
     int DoubleBookings,
-    bool ChannelProblem);
+    bool ChannelProblem,
+    int UrgentReviews,
+    IReadOnlyList<string> ReviewProblems,
+    int RepliesReady);
 
 /// <summary>
 /// The figures of all of a user's active houses, or of one house. Income is confirmed bookings (net of fees, spread
@@ -439,7 +447,7 @@ internal static class Mapping
 
     public static MaintenanceDto Dto(this MaintenanceTask t, DateOnly today) => new(
         t.Id, t.HouseId, t.Title, t.Category, t.Priority, t.DueDate, t.Status, t.Vendor, t.EstimatedCost, t.ActualCost,
-        t.CompletedOn, t.Recurrence, t.Notes, t.IsOpen() && t.DueDate < today, t.CreatedAt, t.UpdatedAt);
+        t.CompletedOn, t.Recurrence, t.Notes, t.IsOpen() && t.DueDate < today, t.CreatedAt, t.UpdatedAt, t.ReviewTopic);
 
     public static LedgerDto Dto(this LedgerEntry e) => new(
         e.Id, e.HouseId, e.Date, e.Kind, e.Category, e.Amount, e.Description, e.MaintenanceTaskId, e.TenancyId, e.CreatedAt, e.UpdatedAt);

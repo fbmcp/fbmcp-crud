@@ -24,8 +24,9 @@ internal static class ChannelQueue
         db.Queue(houseId, ChannelChangeKind.Prices, from, to, ct);
 
     /// <summary>Queues every night, without asking whether the house is open.</summary>
-    public static void QueueAll(this RealEstateDbContext db, Guid houseId, ChannelChangeKind kind) =>
-        db.ChannelChanges.Add(new ChannelChange { HouseId = houseId, Kind = kind, From = Start, To = End });
+    /// <param name="routine">Nothing changed: it goes after everything else, and in one call instead of first what closes and then what opens.</param>
+    public static void QueueAll(this RealEstateDbContext db, Guid houseId, ChannelChangeKind kind, bool routine = false) =>
+        db.ChannelChanges.Add(new ChannelChange { HouseId = houseId, Kind = kind, From = Start, To = End, Routine = routine, NeedsReading = routine && kind == ChannelChangeKind.Nights });
 
     private static async Task Queue(
         this RealEstateDbContext db, Guid houseId, ChannelChangeKind kind, DateOnly from, DateOnly to, CancellationToken ct)

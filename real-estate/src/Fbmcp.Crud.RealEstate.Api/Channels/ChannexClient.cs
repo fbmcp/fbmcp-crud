@@ -3,6 +3,7 @@
 
 using System.Globalization;
 using System.Net;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -21,13 +22,30 @@ public sealed record ChannexOptions
     /// <summary>Secret. The value Channex sends in <c>X-Channex-Webhook-Secret</c>. Without it bookings are asked for once a minute.</summary>
     public string? WebhookSecret { get; init; }
 
+    /// <summary>What Channex allows one key: calls about bookings and guests' requests, and all other calls.</summary>
+    public int BookingCallsPerMinute { get; init; } = 100;
+
+    public int BookingCallsPerHour { get; init; } = 3600;
+    public int CallsPerMinute { get; init; } = 300;
+    public int CallsPerDay { get; init; } = 216_000;
+
+    /// <summary>Reads guests' reviews. It switches them on at Channex for every linked house, which may cost money there.</summary>
+    public bool Reviews { get; init; }
+
     public bool Enabled => !string.IsNullOrWhiteSpace(ApiKey);
 
     public static ChannexOptions Read(IConfiguration config)
     {
         IConfigurationSection s = config.GetSection("Channex");
         string? url = s["BaseUrl"];
-        var o = new ChannexOptions { ApiKey = s["ApiKey"]?.Trim(), WebhookSecret = s["WebhookSecret"]?.Trim() };
+        var o = new ChannexOptions { ApiKey = s["ApiKey"]?.Trim(), WebhookSecret = s["WebhookSecret"]?.Trim(), Reviews = s.GetValue("Reviews", false) };
+        o = o with
+        {
+            BookingCallsPerMinute = Limit(s, nameof(BookingCallsPerMinute), o.BookingCallsPerMinute),
+            BookingCallsPerHour = Limit(s, nameof(BookingCallsPerHour), o.BookingCallsPerHour),
+            CallsPerMinute = Limit(s, nameof(CallsPerMinute), o.CallsPerMinute),
+            CallsPerDay = Limit(s, nameof(CallsPerDay), o.CallsPerDay),
+        };
         if (!string.IsNullOrWhiteSpace(url))
         {
             // Every call carries the key, so it never travels unencrypted.
@@ -43,21 +61,36 @@ public sealed record ChannexOptions
         }
         return o;
     }
+
+    private static int Limit(IConfigurationSection s, string name, int usual)
+    {
+        int n = s.GetValue(name, usual);
+        // Less than this and the calls that may wait would never go out.
+        return n >= 3 ? n : throw new InvalidOperationException($"Channex:{name} must be at least 3.");
+    }
 }
 
 /// <summary>A call Channex did not carry out.</summary>
 /// <param name="down">Nothing else would work now either: no answer, an error of theirs, or a refused key.</param>
 /// <param name="retryAfter">How long Channex asked to wait.</param>
-public sealed class ChannexException(string message, bool down = false, TimeSpan? retryAfter = null, HttpStatusCode? status = null, Exception? inner = null)
+/// <param name="notSent">It never went out: the calls Channex allows are used up for now. That is no failure.</param>
+/// <param name="oneHouse">Channex asked to slow down for one property only.</param>
+public sealed class ChannexException(
+    string message, bool down = false, TimeSpan? retryAfter = null, HttpStatusCode? status = null, Exception? inner = null, bool notSent = false, bool oneHouse = false)
     : Exception(message, inner)
 {
     public bool Down { get; } = down;
     public TimeSpan? RetryAfter { get; } = retryAfter;
     public HttpStatusCode? Status { get; } = status;
+    public bool NotSent { get; } = notSent;
+    public bool OneHouse { get; } = oneHouse;
 }
 
-/// <summary>The calls to Channex's API that the sync needs. It decides nothing and never tries again by itself.</summary>
-internal sealed class ChannexClient(HttpClient http)
+/// <summary>
+/// The calls to Channex's API that the sync needs. It decides nothing and never tries again by itself. Every call is
+/// counted first, so none can pass the limits.
+/// </summary>
+internal sealed class ChannexClient(HttpClient http, ChannelCalls calls)
 {
     public const int FeedPage = 100;
 
@@ -67,7 +100,7 @@ internal sealed class ChannexClient(HttpClient http)
     /// <summary>Makes a property, room type or rate plan. Returns its id.</summary>
     public async Task<string> CreateAsync(string collection, string name, JsonObject body, CancellationToken ct)
     {
-        JsonElement answer = await SendAsync(HttpMethod.Post, collection, new JsonObject { [name] = body }, ct);
+        JsonElement answer = await SendAsync(HttpMethod.Post, collection, new JsonObject { [name] = body }, CallKind.Other, ct);
         return answer.TryGetProperty("data", out JsonElement data) && data.ValueKind == JsonValueKind.Object
                && data.TryGetProperty("id", out JsonElement id) && id.GetString() is { Length: > 0 } made
             ? made
@@ -75,12 +108,13 @@ internal sealed class ChannexClient(HttpClient http)
     }
 
     public Task UpdatePropertyAsync(string id, JsonObject body, CancellationToken ct) =>
-        SendAsync(HttpMethod.Put, $"properties/{Uri.EscapeDataString(id)}", new JsonObject { ["property"] = body }, ct);
+        SendAsync(HttpMethod.Put, $"properties/{Uri.EscapeDataString(id)}", new JsonObject { ["property"] = body }, CallKind.Other, ct);
 
     /// <summary>Sends free nights (<c>availability</c>) or prices (<c>restrictions</c>). Returns Channex's task ids.</summary>
-    public async Task<IReadOnlyList<string>> PushAsync(string endpoint, JsonArray values, CancellationToken ct)
+    /// <param name="routine">Nothing changed, so it may wait for the calls that matter more.</param>
+    public async Task<IReadOnlyList<string>> PushAsync(string endpoint, JsonArray values, bool routine, CancellationToken ct)
     {
-        JsonElement answer = await SendAsync(HttpMethod.Post, endpoint, new JsonObject { ["values"] = values }, ct);
+        JsonElement answer = await SendAsync(HttpMethod.Post, endpoint, new JsonObject { ["values"] = values }, routine ? CallKind.OtherLater : CallKind.Other, ct);
         // Channex answers 200 to values it does not accept, and lists them as warnings.
         if (answer.TryGetProperty("meta", out JsonElement meta) && meta.ValueKind == JsonValueKind.Object
             && meta.TryGetProperty("warnings", out JsonElement w) && w.ValueKind == JsonValueKind.Array && w.GetArrayLength() > 0)
@@ -93,12 +127,14 @@ internal sealed class ChannexClient(HttpClient http)
             : [];
     }
 
-    /// <summary>A page of the booking versions that were not acknowledged yet, oldest first.</summary>
-    public async Task<IReadOnlyList<JsonElement>> FeedAsync(int page, CancellationToken ct)
+    /// <summary>A page of the booking versions that were not acknowledged yet, oldest first. It waits for its turn.</summary>
+    /// <param name="property">Only of this one; null: of all.</param>
+    public async Task<IReadOnlyList<JsonElement>> FeedAsync(string? property, int page, CancellationToken ct)
     {
         string url = string.Create(CultureInfo.InvariantCulture,
-            $"booking_revisions/feed?order[inserted_at]=asc&pagination[limit]={FeedPage}&pagination[page]={page}");
-        JsonElement answer = await SendAsync(HttpMethod.Get, url, null, ct);
+            $"booking_revisions/feed?order[inserted_at]=asc&pagination[limit]={FeedPage}&pagination[page]={page}{(property is null ? "" : $"&filter[property_id]={Uri.EscapeDataString(property)}")}");
+        await calls.WaitAsync(CallKind.Bookings, ct);
+        JsonElement answer = await SendAsync(HttpMethod.Get, url, null, null, ct);
         return answer.TryGetProperty("data", out JsonElement data) && data.ValueKind == JsonValueKind.Array
             ? [.. data.EnumerateArray()]
             : throw new ChannexException("Channex's list of bookings could not be read.", down: true);
@@ -108,7 +144,7 @@ internal sealed class ChannexClient(HttpClient http)
     {
         try
         {
-            await SendAsync(HttpMethod.Post, $"booking_revisions/{Uri.EscapeDataString(revision)}/ack", null, ct);
+            await SendAsync(HttpMethod.Post, $"booking_revisions/{Uri.EscapeDataString(revision)}/ack", null, CallKind.BookingsLater, ct);
         }
         catch (ChannexException e) when (e.Status == HttpStatusCode.NotFound)
         {
@@ -121,7 +157,7 @@ internal sealed class ChannexClient(HttpClient http)
     {
         // No name of the user is given away: Channex only shows it in its own log.
         var body = new JsonObject { ["one_time_token"] = new JsonObject { ["property_id"] = property, ["group_id"] = group, ["username"] = "House owner" } };
-        JsonElement answer = await SendAsync(HttpMethod.Post, "auth/one_time_token", body, ct);
+        JsonElement answer = await SendAsync(HttpMethod.Post, "auth/one_time_token", body, CallKind.Other, ct);
         string token = answer.TryGetProperty("data", out JsonElement data) && data.ValueKind == JsonValueKind.Object
                        && data.TryGetProperty("token", out JsonElement t) && t.GetString() is { Length: > 0 } made
             ? made
@@ -134,7 +170,7 @@ internal sealed class ChannexClient(HttpClient http)
     {
         try
         {
-            await SendAsync(HttpMethod.Post, $"groups/{Uri.EscapeDataString(group)}/properties/{Uri.EscapeDataString(property)}", null, ct);
+            await SendAsync(HttpMethod.Post, $"groups/{Uri.EscapeDataString(group)}/properties/{Uri.EscapeDataString(property)}", null, CallKind.Other, ct);
         }
         catch (ChannexException e) when (e.Status == HttpStatusCode.UnprocessableEntity)
         {
@@ -142,35 +178,44 @@ internal sealed class ChannexClient(HttpClient http)
         }
     }
 
-    /// <summary>Every page of a list, up to <paramref name="pages"/>.</summary>
-    public async Task<IReadOnlyList<JsonElement>> ListAsync(string url, int pages, CancellationToken ct)
+    /// <summary>A list, page by page to its end. Whoever stops earlier has not read it all. Each page waits for its turn.</summary>
+    public async IAsyncEnumerable<IReadOnlyList<JsonElement>> ListAsync(string url, CallKind kind, [EnumeratorCancellation] CancellationToken ct)
     {
-        List<JsonElement> all = [];
-        for (int page = 1; page <= pages; page++)
+        string? before = null;
+        for (int page = 1; ; page++)
         {
             string at = string.Create(CultureInfo.InvariantCulture, $"{url}{(url.Contains('?', StringComparison.Ordinal) ? '&' : '?')}pagination[limit]={FeedPage}&pagination[page]={page}");
-            JsonElement answer = await SendAsync(HttpMethod.Get, at, null, ct);
+            await calls.WaitAsync(kind, ct);
+            JsonElement answer = await SendAsync(HttpMethod.Get, at, null, null, ct);
             if (!answer.TryGetProperty("data", out JsonElement data) || data.ValueKind != JsonValueKind.Array)
             {
                 throw new ChannexException("Channex's answer could not be read.");
             }
-            all.AddRange(data.EnumerateArray());
+            if (data.GetArrayLength() > 0)
+            {
+                string first = data[0].GetRawText();
+                if (first == before)
+                {
+                    throw new ChannexException("Channex gave the same page twice.");
+                }
+                before = first;
+                yield return [.. data.EnumerateArray()];
+            }
             if (data.GetArrayLength() < FeedPage)
             {
-                break;
+                yield break;
             }
         }
-        return all;
     }
 
     /// <summary>Asks for the bookings an account already has. They arrive like new ones, some minutes later.</summary>
     public Task ImportAsync(string account, CancellationToken ct) =>
-        SendAsync(HttpMethod.Post, $"channels/{Uri.EscapeDataString(account)}/execute/load_future_reservations", [], ct);
+        SendAsync(HttpMethod.Post, $"channels/{Uri.EscapeDataString(account)}/execute/load_future_reservations", [], CallKind.Other, ct);
 
     /// <summary>Answers a guest. Returns what is decided now: a request answered before keeps its first answer.</summary>
     public async Task<string?> ResolveAsync(string request, JsonObject resolution, CancellationToken ct)
     {
-        JsonElement answer = await SendAsync(HttpMethod.Post, $"live_feed/{Uri.EscapeDataString(request)}/resolve", new JsonObject { ["resolution"] = resolution }, ct);
+        JsonElement answer = await SendAsync(HttpMethod.Post, $"live_feed/{Uri.EscapeDataString(request)}/resolve", new JsonObject { ["resolution"] = resolution }, CallKind.Bookings, ct);
         JsonElement at = answer;
         foreach (string name in (string[])["data", "attributes", "payload", "resolution"])
         {
@@ -182,7 +227,51 @@ internal sealed class ChannexClient(HttpClient http)
         return at.ValueKind == JsonValueKind.String ? at.GetString() : null;
     }
 
-    private async Task<JsonElement> SendAsync(HttpMethod method, string url, JsonObject? body, CancellationToken ct)
+    /// <summary>Switches Channex's reviews on for a property. It may cost money there.</summary>
+    public async Task SwitchReviewsOnAsync(string property, CancellationToken ct)
+    {
+        await calls.WaitAsync(CallKind.Reviews, ct);
+        try
+        {
+            await SendAsync(HttpMethod.Post, "applications/install", new JsonObject
+            {
+                ["application_installation"] = new JsonObject { ["property_id"] = property, ["application_code"] = "channex_messages" },
+            }, null, ct);
+        }
+        catch (ChannexException e) when (e.Status == HttpStatusCode.UnprocessableEntity)
+        {
+            // It is on already.
+        }
+    }
+
+    /// <summary>Posts the owner's reply under a review, where everyone can read it.</summary>
+    public Task ReplyAsync(string review, string text, CancellationToken ct) =>
+        SendAsync(HttpMethod.Post, $"reviews/{Uri.EscapeDataString(review)}/reply", new JsonObject { ["reply"] = new JsonObject { ["reply"] = text } }, CallKind.Reply, ct);
+
+    /// <param name="kind">Null: it was counted already.</param>
+    private async Task<JsonElement> SendAsync(HttpMethod method, string url, JsonObject? body, CallKind? kind, CancellationToken ct)
+    {
+        if (kind is { } k)
+        {
+            await calls.TakeAsync(k, ct);
+        }
+        CallGroup group = url.StartsWith("booking_revisions", StringComparison.Ordinal) || url.StartsWith("live_feed", StringComparison.Ordinal) ? CallGroup.Bookings
+            : url.StartsWith("reviews", StringComparison.Ordinal) || url.StartsWith("applications", StringComparison.Ordinal) ? CallGroup.Reviews
+            : CallGroup.Other;
+        try
+        {
+            JsonElement answer = await CallAsync(method, url, body, group, ct);
+            await calls.WorkedAsync(group, ct);
+            return answer;
+        }
+        catch (ChannexException e)
+        {
+            await calls.FailedAsync(group, e);
+            throw;
+        }
+    }
+
+    private async Task<JsonElement> CallAsync(HttpMethod method, string url, JsonObject? body, CallGroup group, CancellationToken ct)
     {
         using var request = new HttpRequestMessage(method, url);
         if (body is not null)
@@ -194,7 +283,7 @@ internal sealed class ChannexClient(HttpClient http)
             using HttpResponseMessage response = await http.SendAsync(request, ct);
             string text = await response.Content.ReadAsStringAsync(ct);
             JsonElement answer = Parse(text);
-            return response.IsSuccessStatusCode ? answer : throw Refused(response, answer);
+            return response.IsSuccessStatusCode ? answer : throw Refused(response, answer, group);
         }
         catch (HttpRequestException e)
         {
@@ -219,12 +308,19 @@ internal sealed class ChannexClient(HttpClient http)
         }
     }
 
-    private static ChannexException Refused(HttpResponseMessage r, JsonElement answer)
+    private static ChannexException Refused(HttpResponseMessage r, JsonElement answer, CallGroup group)
     {
+        if (r.StatusCode == HttpStatusCode.Forbidden && group == CallGroup.Reviews)
+        {
+            // Channex says the same when only its reviews are not switched on for a house. The key may be fine.
+            return new ChannexException("Channex's reviews are not switched on.", status: r.StatusCode);
+        }
         TimeSpan? wait = r.Headers.RetryAfter?.Delta;
         if (r.StatusCode == HttpStatusCode.TooManyRequests)
         {
-            return new ChannexException("Channex asked to slow down.", retryAfter: wait ?? TimeSpan.FromMinutes(1), status: r.StatusCode);
+            bool one = answer.TryGetProperty("errors", out JsonElement asked) && asked.ValueKind == JsonValueKind.Object
+                       && asked.TryGetProperty("details", out JsonElement of) && of.ValueKind == JsonValueKind.Object && of.TryGetProperty("id", out _);
+            return new ChannexException("Channex asked to slow down.", retryAfter: wait ?? TimeSpan.FromMinutes(1), status: r.StatusCode, oneHouse: one);
         }
         if (r.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
         {

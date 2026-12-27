@@ -12,8 +12,6 @@ namespace Fbmcp.Crud.RealEstate.Api;
 /// <summary>Money in and out of one house, besides its bookings: rent, mortgage, tax, insurance, bills.</summary>
 internal static class LedgerEndpoints
 {
-    public const int MaxListed = 5000;
-
     public static void Map(RouteGroupBuilder api)
     {
         RouteGroupBuilder g = api.MapGroup("/houses/{houseId:guid}/ledger").WithTags("Ledger");
@@ -23,11 +21,19 @@ internal static class LedgerEndpoints
         g.MapDelete("/{id:guid}", Delete).WithName("deleteLedgerEntry");
     }
 
+    /// <summary>A house's income and costs, the newest first. Bookings are not in it.</summary>
     /// <param name="from">From this day, included.</param>
     /// <param name="to">Before this day.</param>
-    private static async Task<Results<Ok<List<LedgerDto>>, NotFound>> List(
-        Guid houseId, DateOnly? from, DateOnly? to, ClaimsPrincipal user, RealEstateDbContext db, CancellationToken ct)
+    /// <param name="page">From 1.</param>
+    /// <param name="pageSize">1 to 500; absent: 100.</param>
+    private static async Task<Results<Ok<PageOf<LedgerDto>>, ValidationProblem, NotFound>> List(
+        Guid houseId, DateOnly? from, DateOnly? to, int? page, int? pageSize, ClaimsPrincipal user, RealEstateDbContext db, CancellationToken ct)
     {
+        Checks checks = Paging.Check(page, pageSize);
+        if (!checks.Ok)
+        {
+            return checks.Problem();
+        }
         if (!await db.Owns(user, houseId, ct))
         {
             return TypedResults.NotFound();
@@ -41,8 +47,9 @@ internal static class LedgerEndpoints
         {
             q = q.Where(e => e.Date < t);
         }
-        List<LedgerEntry> rows = await q.OrderByDescending(e => e.Date).ThenByDescending(e => e.CreatedAt).Take(MaxListed).ToListAsync(ct);
-        return TypedResults.Ok(rows.Select(e => e.Dto()).ToList());
+        (List<LedgerEntry> rows, int total) = await q.OrderByDescending(e => e.Date).ThenByDescending(e => e.CreatedAt).ThenBy(e => e.Id)
+            .PageAsync(page, pageSize, ct);
+        return TypedResults.Ok(new PageOf<LedgerDto>([.. rows.Select(e => e.Dto())], total));
     }
 
     private static async Task<Results<Created<LedgerDto>, ValidationProblem, NotFound>> Create(

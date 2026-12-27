@@ -41,6 +41,41 @@ internal sealed class StandInChannex(TestTime time) : HttpMessageHandler
     public Dictionary<string, JsonObject> Accounts { get; } = [];
     public Dictionary<string, JsonObject> Events { get; } = [];
 
+    public Dictionary<string, JsonObject> Reviews { get; } = [];
+
+    /// <summary>The properties whose reviews are switched on.</summary>
+    public HashSet<string> ReviewsOn { get; } = [];
+
+    /// <summary>Every reply that arrived.</summary>
+    public List<(string Review, string Text)> Replies { get; } = [];
+
+    /// <summary>A guest writes a review at a platform.</summary>
+    public string Review(string property, string? text, DateTimeOffset at, string ota = "AirBNB", double? score = 8, Action<JsonObject>? change = null, string? booking = null)
+    {
+        string id = $"review-{++_made}";
+        var a = new JsonObject
+        {
+            ["content"] = text,
+            ["guest_name"] = "Grace",
+            ["overall_score"] = score,
+            ["scores"] = new JsonArray(new JsonObject { ["category"] = "clean", ["score"] = 6 }),
+            ["tags"] = new JsonArray("guest_review_host_positive_responsive_host"),
+            ["ota"] = ota,
+            ["is_hidden"] = false,
+            ["is_replied"] = false,
+            ["reply"] = null,
+            ["received_at"] = at.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.ffffff", CultureInfo.InvariantCulture),
+        };
+        change?.Invoke(a);
+        var of = new JsonObject { ["property"] = new JsonObject { ["data"] = new JsonObject { ["id"] = property, ["type"] = "property" } } };
+        if (booking is not null)
+        {
+            of["booking"] = new JsonObject { ["data"] = new JsonObject { ["id"] = booking, ["type"] = "booking" } };
+        }
+        Reviews[id] = new JsonObject { ["type"] = "review", ["id"] = id, ["attributes"] = a, ["relationships"] = of };
+        return id;
+    }
+
     /// <summary>What was sent to answer each request.</summary>
     public Dictionary<string, string> Answers { get; } = [];
 
@@ -166,8 +201,17 @@ internal sealed class StandInChannex(TestTime time) : HttpMessageHandler
                 "GET booking_revisions/feed" => Feed(request.RequestUri),
                 "POST groups" => Make(Groups, json["group"]!, "title"),
                 "POST auth/one_time_token" => Token(json["one_time_token"]!),
-                "GET channels" => List(Accounts.Values),
-                "GET live_feed" => List(Events.Values.Where(e => Uri.UnescapeDataString(request.RequestUri.Query).Contains($"filter[event]={e["attributes"]!["event"]}&", StringComparison.Ordinal))),
+                "GET channels" => Page(request.RequestUri, Accounts.Values.Where(a => Query(request.RequestUri).GetValueOrDefault("filter[property_id]") is not { } p
+                    || a["attributes"]!["properties"]!.AsArray().Any(x => x!.GetValue<string>() == p))),
+                "GET live_feed" => Page(request.RequestUri, Events.Values.Where(e => e["attributes"]!["event"]!.GetValue<string>() == Query(request.RequestUri)["filter[event]"])
+                    .OrderByDescending(e => e["attributes"]!["inserted_at"]!.GetValue<string>(), StringComparer.Ordinal)),
+                "GET reviews" => ReviewsOn.Count == 0 ? Answer(HttpStatusCode.Forbidden)
+                    : Page(request.RequestUri, Reviews.Values
+                        .Where(r => ReviewsOn.Contains(Property(r)) && Query(request.RequestUri).GetValueOrDefault("filter[property_id]", Property(r)) == Property(r))
+                        .OrderByDescending(r => r["attributes"]!["received_at"]!.GetValue<string>(), StringComparer.Ordinal)),
+                "POST applications/install" => ReviewsOn.Add(json["application_installation"]!["property_id"]!.GetValue<string>())
+                    ? Answer(HttpStatusCode.OK) : Answer(HttpStatusCode.UnprocessableEntity),
+                _ when call.StartsWith("POST reviews/", StringComparison.Ordinal) => Reply(path.Split('/')[1], json["reply"]!["reply"]!.GetValue<string>()),
                 _ when call.StartsWith("POST groups/", StringComparison.Ordinal) => Members.Add((path.Split('/')[1], path.Split('/')[3]))
                     ? Answer(HttpStatusCode.OK) : Answer(HttpStatusCode.UnprocessableEntity),
                 _ when call.EndsWith("/execute/load_future_reservations", StringComparison.Ordinal) => Answer(HttpStatusCode.OK),
@@ -177,6 +221,14 @@ internal sealed class StandInChannex(TestTime time) : HttpMessageHandler
                 _ => Answer(HttpStatusCode.NotFound),
             };
         }
+    }
+
+    private static string Property(JsonObject review) => review["relationships"]!["property"]!["data"]!["id"]!.GetValue<string>();
+
+    private HttpResponseMessage Reply(string review, string text)
+    {
+        Replies.Add((review, text));
+        return Answer(HttpStatusCode.OK);
     }
 
     private static string Of((JsonObject Value, DateOnly Night) v) => v.Value["property_id"]!.GetValue<string>();
@@ -199,8 +251,17 @@ internal sealed class StandInChannex(TestTime time) : HttpMessageHandler
             ? Answer(HttpStatusCode.OK, """{"data":{"token":"one-time"}}""")
             : Answer(HttpStatusCode.UnprocessableEntity);
 
-    private static HttpResponseMessage List(IEnumerable<JsonObject> items) =>
-        Answer(HttpStatusCode.OK, new JsonObject { ["data"] = new JsonArray([.. items.Select(i => i.DeepClone())]) }.ToJsonString());
+    private static Dictionary<string, string> Query(Uri uri) =>
+        Uri.UnescapeDataString(uri.Query).TrimStart('?').Split('&').Select(p => p.Split('=')).ToDictionary(p => p[0], p => p[1]);
+
+    /// <summary>At most 100 of a list at a time.</summary>
+    private static HttpResponseMessage Page(Uri uri, IEnumerable<JsonObject> items)
+    {
+        Dictionary<string, string> q = Query(uri);
+        int limit = int.Parse(q["pagination[limit]"], CultureInfo.InvariantCulture), page = int.Parse(q["pagination[page]"], CultureInfo.InvariantCulture);
+        Assert.InRange(limit, 1, 100);
+        return Answer(HttpStatusCode.OK, new JsonObject { ["data"] = new JsonArray([.. items.Skip((page - 1) * limit).Take(limit).Select(i => i.DeepClone())]) }.ToJsonString());
+    }
 
     private HttpResponseMessage Resolve(string id, JsonNode resolution)
     {
@@ -251,12 +312,11 @@ internal sealed class StandInChannex(TestTime time) : HttpMessageHandler
 
     private HttpResponseMessage Feed(Uri uri)
     {
-        Dictionary<string, string> q = Uri.UnescapeDataString(uri.Query).TrimStart('?').Split('&').Select(p => p.Split('=')).ToDictionary(p => p[0], p => p[1]);
+        Dictionary<string, string> q = Query(uri);
         Assert.Equal("asc", q["order[inserted_at]"]);
-        int limit = int.Parse(q["pagination[limit]"], CultureInfo.InvariantCulture), page = int.Parse(q["pagination[page]"], CultureInfo.InvariantCulture);
-        JsonNode[] items = [.. _feed.OrderBy(r => r["attributes"]!["inserted_at"]!.GetValue<string>(), StringComparer.Ordinal)
-            .Skip((page - 1) * limit).Take(Math.Min(limit, 100)).Select(r => r.DeepClone())];
-        return Answer(HttpStatusCode.OK, new JsonObject { ["data"] = new JsonArray(items) }.ToJsonString());
+        string? property = q.GetValueOrDefault("filter[property_id]");
+        return Page(uri, _feed.Where(r => property is null || r["attributes"]!["property_id"]!.GetValue<string>() == property)
+            .OrderBy(r => r["attributes"]!["inserted_at"]!.GetValue<string>(), StringComparer.Ordinal));
     }
 
     private HttpResponseMessage Acknowledge(string id) =>

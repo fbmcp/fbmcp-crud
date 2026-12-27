@@ -19,6 +19,7 @@ flowchart LR
     PG["PostgreSQL 17<br/>data:5432"]
 
     Channex["Channex API<br/>(Optional HTTPS)"]
+    Models["Model servers for reviews<br/>(Optional, OpenAI-compatible)"]
     ITSM["Jira / Webhook ITSM<br/>(Optional HTTP/HTTPS)"]
 
     Proxy --> Browser
@@ -38,6 +39,7 @@ flowchart LR
     RE --> PG
     MON --> PG
     RE <--> Channex
+    RE -->|Reviews| Models
     MON <--> ITSM
 ```
 
@@ -67,7 +69,8 @@ All `fbmcp-crud` verticals authenticate incoming HTTP requests through `Fbmcp.Au
 - **`daph`**: Calls `/api/v1/houses`, bookings, tenancies, prices, maintenance, ledger, calendar, portfolio summaries, and channel endpoints. `daph` generates its TypeScript client from `real-estate/docs/api/real-estate.openapi.json`.
 - **`fbmcp-houses-mcp`** (`fbmcp-ai/domains/real-estate/mcp/fbmcp-houses-mcp`, port `5140`): Read-only MCP server used by `fbmcp-assist` to query a user's houses, stays, and summaries from `fbmcp-crud-real-estate`.
 - **`fbmcp-c` market data link**: `House.PlaceId` stores a place identifier matching `fbmcp-c`'s place list (for example `dubai/marsa-dubai`) so `daph` can correlate owner properties with market analytics in `fbmcp-c`.
-- **Channex (optional)**: When `Channex:ApiKey` is configured, `fbmcp-crud-real-estate` pushes availability and nightly prices to Channex over HTTPS, pulls booking revisions and Airbnb guest requests, and optionally receives wakeup notifications at `POST /api/v1/channel-events`.
+- **Channex (optional)**: When `Channex:ApiKey` is configured, `fbmcp-crud-real-estate` pushes availability and nightly prices to Channex over HTTPS, pulls booking revisions and Airbnb guest requests, and optionally receives announcements at `POST /api/v1/channel-events`, which say which house to read. With `Channex:Reviews` it also reads guests' reviews and posts the replies that their owner approved.
+- **Model servers (optional)**: `ReviewAi:SortUrl` and `ReviewAi:ReplyUrl` are OpenAI-compatible servers (`/v1/chat/completions` with a JSON schema). They get only the text of a review or a reply, never a guest's name.
 
 ### `monitoring` (`fbmcp-crud-monitoring`)
 

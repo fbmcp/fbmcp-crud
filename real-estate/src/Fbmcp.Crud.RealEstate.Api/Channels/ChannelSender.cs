@@ -11,43 +11,65 @@ namespace Fbmcp.Crud.RealEstate.Api.Channels;
 
 /// <summary>
 /// Sends one house's changed nights and prices, as they are at that moment. What fails stays in the queue and is tried
-/// again, later each time, until it works.
+/// again, later each time, until it works. Taken nights close at once; a night opens only right after all bookings were
+/// read, because it may already be booked there.
 /// </summary>
 internal sealed partial class ChannelSender(
-    RealEstateDbContext db, ChannexClient channex, ChannelThrottle throttle, TimeProvider time, ILogger<ChannelSender> log)
+    RealEstateDbContext db, ChannexClient channex, ChannelClaims claims, TimeProvider time, ILogger<ChannelSender> log)
 {
+    /// <summary>Channex takes 10 calls a minute for each property and kind.</summary>
+    public const int PerMinute = 10;
+
     private static readonly TimeSpan FirstWait = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan LongestWait = TimeSpan.FromHours(1);
 
-    /// <summary>How long nights that may not open yet wait before they are looked at again.</summary>
-    private static readonly TimeSpan HeldWait = TimeSpan.FromMinutes(1);
-
-    /// <summary>Returns whether nights were sent.</summary>
-    /// <param name="held">A booking of the house could not be read: taken nights are closed, but none may open.</param>
-    /// <exception cref="ChannexException">Channex is down: the other houses need not be tried now.</exception>
-    public async Task<bool> SendAsync(Guid houseId, bool held, CancellationToken ct)
+    /// <summary>Sends for the next house on the waiting list. False: nothing can be sent now.</summary>
+    public async Task<bool> SendNextAsync(CancellationToken ct)
     {
-        if (held && !await db.Channels.AnyAsync(c => c.HouseId == houseId && c.LiveAt != null, ct))
+        if (await claims.TakeAsync(ct) is not { } house)
         {
-            DateTimeOffset later = time.GetUtcNow() + HeldWait;
-            await db.Channels.Where(c => c.HouseId == houseId).ExecuteUpdateAsync(u => u.SetProperty(c => c.RetryAt, later), ct);
-            await db.ChannelChanges.Where(c => c.HouseId == houseId).ExecuteUpdateAsync(u => u.SetProperty(c => c.RetryAt, later), ct);
             return false;
         }
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(ChannelClaims.GiveUp);
+        try
+        {
+            await SendAsync(house, limit.Token);
+            return true;
+        }
+        catch (ChannexException e) when (e.NotSent)
+        {
+            // The calls are used up for all houses. This one keeps its place.
+            return false;
+        }
+        finally
+        {
+            await claims.FreeAsync(house);
+        }
+    }
+
+    private async Task SendAsync(Guid houseId, CancellationToken ct)
+    {
         if (await PrepareAsync(houseId, ct) is not { } link)
         {
-            return false;
+            return;
         }
         if (link.LiveAt is null && link.State == ChannelLinkState.Open)
         {
             // Nothing is for sale before its price is known there.
-            return await SendAsync(link, ChannelChangeKind.Prices, held, ct) != Outcome.Waiting
-                && await SendAsync(link, ChannelChangeKind.Nights, held, ct) == Outcome.Sent;
+            Outcome prices = await SendAsync(link, ChannelChangeKind.Prices, false, ct);
+            await SendAsync(link, ChannelChangeKind.Nights, prices == Outcome.Waiting, ct);
+            if (prices == Outcome.Waiting)
+            {
+                // The nights are due again together with the prices they wait for.
+                DateTimeOffset? then = await db.ChannelChanges.Where(c => c.HouseId == houseId && c.Kind == ChannelChangeKind.Prices).MinAsync(c => c.RetryAt, ct);
+                await db.ChannelChanges.Where(c => c.HouseId == houseId && c.NeedsReading).ExecuteUpdateAsync(u => u.SetProperty(c => c.RetryAt, then), ct);
+            }
+            return;
         }
         // Taken nights go first, and a price that is refused does not hold them back.
-        Outcome nights = await SendAsync(link, ChannelChangeKind.Nights, held, ct);
-        await SendAsync(link, ChannelChangeKind.Prices, held, ct);
-        return nights == Outcome.Sent;
+        await SendAsync(link, ChannelChangeKind.Nights, false, ct);
+        await SendAsync(link, ChannelChangeKind.Prices, false, ct);
     }
 
     /// <summary>Makes the house's place at Channex, or updates its details. Null: it is not ready to be sent to.</summary>
@@ -109,102 +131,135 @@ internal sealed partial class ChannelSender(
             await ClearErrorAsync(houseId, ct);
             return link;
         }
-        catch (ChannexException e)
+        catch (ChannexException e) when (!e.NotSent)
         {
             DateTimeOffset retry = time.GetUtcNow() + Wait(link.Attempts, e);
             await row.ExecuteUpdateAsync(u => u.SetProperty(c => c.Attempts, c => c.Attempts + 1)
                 .SetProperty(c => c.RetryAt, retry).SetProperty(c => c.SendError, Short(e.Message)), CancellationToken.None);
             LogFailed(log, e, "details", houseId, retry);
-            if (e.Down)
-            {
-                throw;
-            }
             return ready ? link : null;
         }
     }
 
     private enum Outcome { Nothing, Sent, Waiting }
 
-    private async Task<Outcome> SendAsync(ChannelLink link, ChannelChangeKind kind, bool held, CancellationToken ct)
+    /// <param name="noOpening">No night may open yet, for a reason the caller has.</param>
+    private async Task<Outcome> SendAsync(ChannelLink link, ChannelChangeKind kind, bool noOpening, CancellationToken ct)
     {
         DateTimeOffset now = time.GetUtcNow();
+        bool nights = kind == ChannelChangeKind.Nights;
         IQueryable<ChannelChange> queue = db.ChannelChanges.Where(c => c.HouseId == link.HouseId && c.Kind == kind);
-        if (!await queue.AnyAsync(ct))
-        {
-            return Outcome.Nothing;
-        }
-        if (!await queue.AnyAsync(c => c.RetryAt == null || c.RetryAt <= now, ct))
-        {
-            return Outcome.Waiting;
-        }
-        if (throttle.Take(link.HouseId, kind) is { } free)
-        {
-            await queue.ExecuteUpdateAsync(u => u.SetProperty(c => c.RetryAt, free), ct);
-            return Outcome.Waiting;
-        }
-        // The nights that would open stay in the queue until every booking of the house is read.
-        bool closeOnly = held && kind == ChannelChangeKind.Nights;
-
         List<ChannelChange> rows;
         JsonArray values;
+        List<long> opening = [];
         await using (IDbContextTransaction tx = await db.LockCalendar(link.HouseId, ct))
         {
             // The lock makes sure that a change in the queue can also be read. It is let go before the call.
             rows = await queue.AsNoTracking().ToListAsync(ct);
-            values = kind == ChannelChangeKind.Nights ? await NightsAsync(link, rows, now, closeOnly, ct) : await PricesAsync(link, rows, now, ct);
+            if (rows.Count == 0)
+            {
+                return Outcome.Nothing;
+            }
+            bool mayOpen = nights && !noOpening && await MayOpenAsync(link.HouseId, rows, ct);
+            // Rows that only open nights are due once those may open. A price or another change must not send them before.
+            if (!rows.Exists(r => (r.RetryAt is null || r.RetryAt <= now) && (!r.NeedsReading || mayOpen)))
+            {
+                return Outcome.Waiting;
+            }
+            values = nights ? await NightsAsync(link, rows, now, mayOpen, opening, ct) : await PricesAsync(link, rows, now, ct);
             await tx.CommitAsync(ct);
         }
         List<long> ids = [.. rows.Select(r => r.Id)];
-        try
+        IQueryable<ChannelChange> read = db.ChannelChanges.Where(c => ids.Contains(c.Id));
+        bool opens = nights && values.Any(v => v!["availability"]!.GetValue<int>() > 0);
+        if (values.Count > 0)
         {
-            if (values.Count > 0)
+            if (await BlockedAsync(link.HouseId, nights, now, ct) is { } free)
             {
-                string endpoint = kind == ChannelChangeKind.Nights ? "availability" : "restrictions";
+                await read.ExecuteUpdateAsync(u => u.SetProperty(c => c.RetryAt, free), ct);
+                return Outcome.Waiting;
+            }
+            try
+            {
+                string endpoint = nights ? "availability" : "restrictions";
                 int ranges = values.Count;
-                IReadOnlyList<string> tasks = await channex.PushAsync(endpoint, values, ct);
+                IReadOnlyList<string> tasks = await channex.PushAsync(endpoint, values, rows.TrueForAll(r => r.Routine), ct);
                 LogSent(log, endpoint, link.HouseId, ranges, string.Join(", ", tasks));
             }
-        }
-        catch (ChannexException e)
-        {
-            TimeSpan wait = Wait(rows.Max(r => r.Attempts), e);
-            DateTimeOffset retry = now + wait;
-            if (e.RetryAfter is not null)
+            catch (ChannexException e) when (!e.NotSent)
             {
-                throttle.Block(link.HouseId, kind, retry);
+                DateTimeOffset retry = now + Wait(rows.Max(r => r.Attempts), e);
+                if (e.RetryAfter is not null)
+                {
+                    await db.Channels.Where(c => c.HouseId == link.HouseId).ExecuteUpdateAsync(u => u
+                        .SetProperty(c => c.NightsBlockedUntil, c => nights ? retry : c.NightsBlockedUntil)
+                        .SetProperty(c => c.PricesBlockedUntil, c => nights ? c.PricesBlockedUntil : retry), CancellationToken.None);
+                }
+                await read.ExecuteUpdateAsync(u => u.SetProperty(c => c.Attempts, c => c.Attempts + 1).SetProperty(c => c.RetryAt, retry), CancellationToken.None);
+                await db.Channels.Where(c => c.HouseId == link.HouseId)
+                    .ExecuteUpdateAsync(u => u.SetProperty(c => c.SendError, Short(e.Message)), CancellationToken.None);
+                LogFailed(log, e, kind.ToString(), link.HouseId, retry);
+                return Outcome.Waiting;
             }
-            await db.ChannelChanges.Where(c => ids.Contains(c.Id)).ExecuteUpdateAsync(
-                u => u.SetProperty(c => c.Attempts, c => c.Attempts + 1).SetProperty(c => c.RetryAt, retry), CancellationToken.None);
-            await db.Channels.Where(c => c.HouseId == link.HouseId)
-                .ExecuteUpdateAsync(u => u.SetProperty(c => c.SendError, Short(e.Message)), CancellationToken.None);
-            LogFailed(log, e, kind.ToString(), link.HouseId, retry);
-            if (e.Down)
-            {
-                throw;
-            }
-            return Outcome.Waiting;
         }
         // Only what was read above: a change made during the call has its own row and is sent next.
-        IQueryable<ChannelChange> read = db.ChannelChanges.Where(c => ids.Contains(c.Id));
-        if (closeOnly)
-        {
-            DateTimeOffset later = now + HeldWait;
-            await read.ExecuteUpdateAsync(u => u.SetProperty(c => c.Attempts, 0).SetProperty(c => c.RetryAt, later), CancellationToken.None);
-        }
-        else
-        {
-            await read.ExecuteDeleteAsync(CancellationToken.None);
-        }
+        await read.Where(c => !opening.Contains(c.Id)).ExecuteDeleteAsync(CancellationToken.None);
+        await read.ExecuteUpdateAsync(
+            u => u.SetProperty(c => c.NeedsReading, true).SetProperty(c => c.Attempts, 0).SetProperty(c => c.RetryAt, (DateTimeOffset?)null), CancellationToken.None);
         DateTimeOffset sent = time.GetUtcNow();
-        await db.Channels.Where(c => c.HouseId == link.HouseId)
-            .ExecuteUpdateAsync(u => u.SetProperty(c => c.LastSentAt, sent), CancellationToken.None);
-        if (kind == ChannelChangeKind.Nights)
+        if (values.Count > 0)
+        {
+            await db.Channels.Where(c => c.HouseId == link.HouseId)
+                .ExecuteUpdateAsync(u => u.SetProperty(c => c.LastSentAt, sent), CancellationToken.None);
+        }
+        if (opening.Count > 0)
+        {
+            return Outcome.Waiting;
+        }
+        if (nights)
         {
             await db.Channels.Where(c => c.HouseId == link.HouseId && c.State == ChannelLinkState.Open && c.LiveAt == null)
                 .ExecuteUpdateAsync(u => u.SetProperty(c => c.LiveAt, sent), CancellationToken.None);
         }
+        if (opens)
+        {
+            // A guest may have booked between the reading and this. The next reading closes that night again.
+            await db.ChannelProgress.ExecuteUpdateAsync(u => u.SetProperty(p => p.OpenedAt, sent), CancellationToken.None);
+        }
         await ClearErrorAsync(link.HouseId, ct);
         return Outcome.Sent;
+    }
+
+    private async Task<bool> MayOpenAsync(Guid house, List<ChannelChange> rows, CancellationToken ct)
+    {
+        long upTo = await claims.OpenUpToAsync(ct);
+        return rows.TrueForAll(r => r.Id <= upTo) && await db.Channels.AnyAsync(c => c.HouseId == house && c.ReceiveError == null, ct);
+    }
+
+    /// <summary>Counts a call of this house. Null: it may go out now; otherwise, when to try again.</summary>
+    private async Task<DateTimeOffset?> BlockedAsync(Guid house, bool nights, DateTimeOffset now, CancellationToken ct)
+    {
+        // Only the worker that has claimed the house writes these.
+        var link = await db.Channels.Where(c => c.HouseId == house).Select(c => new
+        {
+            Calls = nights ? c.NightCalls : c.PriceCalls,
+            Until = nights ? c.NightsBlockedUntil : c.PricesBlockedUntil,
+        }).FirstAsync(ct);
+        if (link.Until > now)
+        {
+            return link.Until;
+        }
+        List<DateTimeOffset> calls = [.. link.Calls.Where(c => now - c < TimeSpan.FromMinutes(1))];
+        if (calls.Count >= PerMinute)
+        {
+            return calls[0].AddMinutes(1);
+        }
+        calls.Add(now);
+        IQueryable<ChannelLink> row = db.Channels.Where(c => c.HouseId == house);
+        await (nights
+            ? row.ExecuteUpdateAsync(u => u.SetProperty(c => c.NightCalls, calls), ct)
+            : row.ExecuteUpdateAsync(u => u.SetProperty(c => c.PriceCalls, calls), ct));
+        return null;
     }
 
     private Task<int> ClearErrorAsync(Guid houseId, CancellationToken ct) =>
@@ -212,7 +267,9 @@ internal sealed partial class ChannelSender(
                                && !db.ChannelChanges.Any(x => x.HouseId == houseId && x.Attempts > 0))
             .ExecuteUpdateAsync(u => u.SetProperty(c => c.SendError, (string?)null), ct);
 
-    private async Task<JsonArray> NightsAsync(ChannelLink link, List<ChannelChange> rows, DateTimeOffset now, bool closeOnly, CancellationToken ct)
+    /// <param name="opening">Gets the rows with a free night, when none may open now.</param>
+    private async Task<JsonArray> NightsAsync(
+        ChannelLink link, List<ChannelChange> rows, DateTimeOffset now, bool mayOpen, List<long> opening, CancellationToken ct)
     {
         List<DateOnly> days = Days(rows, link.House!, now);
         if (days.Count == 0)
@@ -235,8 +292,9 @@ internal sealed partial class ChannelSender(
                 .Select(t => (t.StartsOn, t.EndsOn ?? DateOnly.MaxValue)));
         }
         bool Free(DateOnly d) => open && !taken.Any(t => t.From <= d && d < t.To);
-        if (closeOnly)
+        if (!mayOpen)
         {
+            opening.AddRange(rows.Where(r => days.Exists(d => r.From <= d && d < r.To && Free(d))).Select(r => r.Id));
             days.RemoveAll(Free);
         }
         return Ranges(days, d => Free(d) ? 1 : 0, free => new JsonObject
@@ -323,96 +381,4 @@ internal sealed partial class ChannelSender(
 
     [LoggerMessage(2, LogLevel.Warning, "Channex {What} of house {House} not sent. Next try at {Retry}.")]
     private static partial void LogFailed(ILogger log, Exception e, string what, Guid house, DateTimeOffset retry);
-}
-
-/// <summary>
-/// The wait after Channex's bookings could not be read. Nothing is sent without them, so every call would be in vain.
-/// </summary>
-internal sealed class ChannelPause(TimeProvider time)
-{
-    private static readonly TimeSpan First = TimeSpan.FromSeconds(15);
-    private static readonly TimeSpan Longest = TimeSpan.FromMinutes(5);
-
-    private readonly Lock _lock = new();
-    private DateTimeOffset _until;
-    private int _failures;
-
-    public bool Active
-    {
-        get
-        {
-            lock (_lock)
-            {
-                return time.GetUtcNow() < _until;
-            }
-        }
-    }
-
-    public void Failed(TimeSpan? asked)
-    {
-        lock (_lock)
-        {
-            TimeSpan wait = First * Math.Pow(2, Math.Min(_failures++, 10));
-            wait = wait < Longest ? wait : Longest;
-            _until = time.GetUtcNow() + (asked > wait ? asked.Value : wait);
-        }
-    }
-
-    public void Worked()
-    {
-        lock (_lock)
-        {
-            _failures = 0;
-        }
-    }
-}
-
-/// <summary>Channex takes 10 calls a minute for each property and kind. A call too many waits here instead of being refused there.</summary>
-internal sealed class ChannelThrottle(TimeProvider time)
-{
-    public const int PerMinute = 10;
-
-    private readonly Dictionary<(Guid, ChannelChangeKind), Queue<DateTimeOffset>> _calls = [];
-    private readonly Dictionary<(Guid, ChannelChangeKind), DateTimeOffset> _blocked = [];
-    private readonly Lock _lock = new();
-
-    /// <summary>Takes a call. Null: it may go out now; otherwise, when to ask again.</summary>
-    public DateTimeOffset? Take(Guid house, ChannelChangeKind kind)
-    {
-        DateTimeOffset now = time.GetUtcNow();
-        lock (_lock)
-        {
-            if (_blocked.TryGetValue((house, kind), out DateTimeOffset until))
-            {
-                if (now < until)
-                {
-                    return until;
-                }
-                _blocked.Remove((house, kind));
-            }
-            if (!_calls.TryGetValue((house, kind), out Queue<DateTimeOffset>? calls))
-            {
-                _calls[(house, kind)] = calls = new Queue<DateTimeOffset>();
-            }
-            DateTimeOffset first;
-            while (calls.TryPeek(out first) && now - first >= TimeSpan.FromMinutes(1))
-            {
-                calls.Dequeue();
-            }
-            if (calls.Count >= PerMinute)
-            {
-                return first.AddMinutes(1);
-            }
-            calls.Enqueue(now);
-            return null;
-        }
-    }
-
-    public void Block(Guid house, ChannelChangeKind kind, DateTimeOffset until)
-    {
-        lock (_lock)
-        {
-            _blocked[(house, kind)] = until;
-        }
-    }
 }

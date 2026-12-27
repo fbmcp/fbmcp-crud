@@ -54,11 +54,11 @@ Each `*.Api` project loads `appsettings.json` plus an optional `appsettings.Loca
 All verticals use PostgreSQL via `Npgsql.EntityFrameworkCore.PostgreSQL` (`10.0.4`) and `EFCore.NamingConventions` (`10.0.1`):
 
 - **Naming**: Every `DbContext` calls `.UseNpgsql(connectionString).UseSnakeCaseNamingConvention()`.
-- **Primary keys**: Entities created by the APIs use `Guid.CreateVersion7()` for time-ordered UUIDs (except `ChannelChange` which uses `long`, `NightPrice` which uses composite `(HouseId, Night)`, `ChannelLink` which uses `HouseId`, `ChannelOwner` which uses `OwnerId`, `ChannelAccount` which uses `(HouseId, ExternalId)`, and `ChannelRequest` which uses Channex's string `Id`).
+- **Primary keys**: Entities created by the APIs use `Guid.CreateVersion7()` for time-ordered UUIDs (except `ChannelChange` which uses `long`, `ChannelProgress` which has one row, `ChannelBudget` which uses `Name`, `NightPrice` which uses composite `(HouseId, Night)`, `ChannelLink` which uses `HouseId`, `ChannelOwner` which uses `OwnerId`, `ChannelAccount` which uses `(HouseId, ExternalId)`, `ChannelRequest` and `Review` which use Channex's string `Id`, and `ReviewMention` which uses `(ReviewId, Topic, Good)`).
 - **Startup migrations**: Controlled by `Database:MigrateOnStartup` (default `false`). When `true`, `UseCrudHostingAsync<TContext>()` executes `Database.MigrateAsync()` before serving requests.
 - **Design-time migrations**: Every `*.Data` project includes a `DesignTimeFactory : IDesignTimeDbContextFactory<TContext>` so `dotnet ef migrations add` runs without connecting to a live database.
 - **Concurrency control**:
-  - `real-estate` uses PostgreSQL row-level locking (`SELECT 1 FROM houses WHERE id = {houseId} FOR NO KEY UPDATE` in `HouseCalendar.LockCalendar`) inside explicit transactions to serialize booking/tenancy/price/channel updates per house. It also uses PostgreSQL advisory locks (`pg_try_advisory_lock(0x4348_414E_4E45_58)` for single-instance `ChannelSync` rounds and `pg_advisory_xact_lock(hashtextextended(owner, 0))` for Channex owner group creation).
+  - `real-estate` uses PostgreSQL row-level locking (`SELECT 1 FROM houses WHERE id = {houseId} FOR NO KEY UPDATE` in `HouseCalendar.LockCalendar`) inside explicit transactions to serialize booking/tenancy/price/channel updates per house. It also uses PostgreSQL advisory locks (`pg_try_advisory_lock` in `ChannelLock`, so one running copy at a time reads bookings, accounts or requests, or queues the daily repeat, and `pg_advisory_xact_lock(hashtextextended(owner, 0))` for Channex owner group creation).
   - `monitoring` uses optimistic concurrency on `Incident.Version` (`IsConcurrencyToken()`), returning `409 Conflict` when a `PATCH` supplies a stale version.
 
 ## Tenancy and Authorization Models
@@ -78,12 +78,13 @@ The verticals use two distinct scoping models:
 - **`real-estate` Channex client & webhook**:
   - `ChannexOptions.Read` requires `Channex:BaseUrl` to be `https://` and `Channex:WebhookSecret` (when set) to be at least 32 characters.
   - `ChannexClient` attaches the `user-api-key` header and disables HTTP redirects (`AllowAutoRedirect = false`) so the API key is never forwarded to another host.
-  - When both `Channex:ApiKey` and `Channex:WebhookSecret` are set, `POST /api/v1/channel-events` is mapped with `.AllowAnonymous().RequireRateLimiting(CrudHost.RateLimitPolicy).ExcludeFromDescription()`. It hashes `X-Channex-Webhook-Secret` with SHA-256 and compares it in constant time before waking `ChannelWorker`.
+  - When both `Channex:ApiKey` and `Channex:WebhookSecret` are set, `POST /api/v1/channel-events` is mapped with `.AllowAnonymous().RequireRateLimiting(CrudHost.RateLimitPolicy).ExcludeFromDescription()`. It hashes `X-Channex-Webhook-Secret` with SHA-256 and compares it in constant time before it notes in the database which house to read.
 
 ## Background Workers
 
 - **`monitoring` (`OutboxWorker`)**: `BackgroundService` polling `SyncOutbox` every `Incidents:OutboxPollSeconds` seconds (default `5`, minimum `1`). Processes up to 20 pending items per cycle with exponential backoff (`2^attempts * 5` seconds, max 5 attempts).
-- **`real-estate` (`ChannelWorker`)**: Registered only when `Channex:ApiKey` is non-empty. Ticks every 2 seconds to check for webhook wake signals (`ChannelSignal`) or pending `ChannelChange` / `ChannelLink` work, and polls Channex every 1 minute for bookings, accounts, and guest requests.
+- **`real-estate` (`ChannelWorker`)**: Registered only when `Channex:ApiKey` is non-empty. Runs separate 2-second loops for reading bookings, platform accounts, guests' requests and reviews, for queuing the daily repeat, and 8 senders that each claim one house from the waiting list in the database. All calls to Channex are counted in `channel_budgets`, for every running copy together.
+- **`real-estate` (`ReviewWorker`)**: Registered only when `ReviewAi:SortUrl` is set. Runs `ReviewAi:Workers` loops that each claim one review in the database, ask a model server about it without holding a connection, and save the answer only if the review still has the same text.
 
 ## OpenAPI Snapshots and Testing
 

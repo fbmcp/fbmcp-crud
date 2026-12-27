@@ -6,6 +6,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using Fbmcp.Auth;
 using Fbmcp.Crud.Hosting;
+using Fbmcp.Crud.RealEstate.Api;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.Caching.Memory;
@@ -122,6 +123,9 @@ internal static class HttpExtensions
         Assert.True(r.IsSuccessStatusCode, $"{(int)r.StatusCode}: {body}");
         return JsonSerializer.Deserialize<T>(body, ApiFactory.Json)!;
     }
+
+    /// <summary>The rows of a list that is read a page at a time.</summary>
+    public static async Task<IReadOnlyList<T>> Items<T>(this HttpResponseMessage r) => (await r.Read<PageOf<T>>()).Items;
 
     public static Task<HttpResponseMessage> Post<T>(this HttpClient c, string url, T body) => c.PostAsJsonAsync(url, body, ApiFactory.Json);
 

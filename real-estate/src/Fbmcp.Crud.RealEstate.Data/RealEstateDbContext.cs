@@ -22,6 +22,10 @@ public sealed class RealEstateDbContext(DbContextOptions<RealEstateDbContext> op
     public DbSet<ChannelOwner> ChannelOwners => Set<ChannelOwner>();
     public DbSet<ChannelAccount> ChannelAccounts => Set<ChannelAccount>();
     public DbSet<ChannelRequest> ChannelRequests => Set<ChannelRequest>();
+    public DbSet<ChannelProgress> ChannelProgress => Set<ChannelProgress>();
+    public DbSet<ChannelBudget> ChannelBudgets => Set<ChannelBudget>();
+    public DbSet<Review> Reviews => Set<Review>();
+    public DbSet<ReviewMention> ReviewMentions => Set<ReviewMention>();
 
     protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
     {
@@ -32,7 +36,7 @@ public sealed class RealEstateDbContext(DbContextOptions<RealEstateDbContext> op
                      typeof(PropertyType), typeof(SizeUnit), typeof(Tenure), typeof(RentalMode), typeof(BookingChannel), typeof(BookingStatus),
                      typeof(MaintenanceCategory), typeof(MaintenancePriority), typeof(MaintenanceStatus), typeof(Recurrence),
                      typeof(LedgerKind), typeof(LedgerCategory), typeof(ChannelLinkState), typeof(ChannelChangeKind),
-                     typeof(ChannelRequestKind),
+                     typeof(ChannelRequestKind), typeof(ReplyState),
                  })
         {
             configurationBuilder.Properties(e).HaveConversion<string>().HaveMaxLength(32);
@@ -107,6 +111,7 @@ public sealed class RealEstateDbContext(DbContextOptions<RealEstateDbContext> op
             e.HasKey(x => x.Id);
             e.Property(x => x.Title).HasMaxLength(200);
             e.Property(x => x.Vendor).HasMaxLength(200);
+            e.Property(x => x.ReviewTopic).HasMaxLength(40);
             e.Property(x => x.Notes).HasMaxLength(4000);
             e.HasIndex(x => new { x.HouseId, x.Status, x.DueDate });
         });
@@ -134,6 +139,24 @@ public sealed class RealEstateDbContext(DbContextOptions<RealEstateDbContext> op
             e.Property(x => x.SendError).HasMaxLength(500);
             e.Property(x => x.ReceiveError).HasMaxLength(500);
             e.HasIndex(x => x.PropertyId).IsUnique();
+            e.HasIndex(x => x.NextFullAt);
+            e.HasIndex(x => x.BookingsAskedAt).HasFilter("bookings_asked_at IS NOT NULL");
+            e.HasIndex(x => x.AccountsNextAt).HasFilter("accounts_next_at IS NOT NULL");
+        });
+
+        modelBuilder.Entity<ChannelProgress>(e =>
+        {
+            e.ToTable("channel_progress");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Id).ValueGeneratedNever();
+            e.HasData(new ChannelProgress());
+        });
+
+        modelBuilder.Entity<ChannelBudget>(e =>
+        {
+            e.ToTable("channel_budgets");
+            e.HasKey(x => x.Name);
+            e.Property(x => x.Name).HasMaxLength(32);
         });
 
         modelBuilder.Entity<ChannelChange>(e =>
@@ -142,6 +165,7 @@ public sealed class RealEstateDbContext(DbContextOptions<RealEstateDbContext> op
             e.HasKey(x => x.Id);
             e.HasOne(x => x.House).WithMany().HasForeignKey(x => x.HouseId).OnDelete(DeleteBehavior.Cascade);
             e.HasIndex(x => new { x.HouseId, x.Kind });
+            e.HasIndex(x => new { x.Routine, x.Kind, x.Id });
         });
 
         modelBuilder.Entity<ChannelOwner>(e =>
@@ -171,6 +195,34 @@ public sealed class RealEstateDbContext(DbContextOptions<RealEstateDbContext> op
             e.Property(x => x.GuestName).HasMaxLength(200);
             e.Property(x => x.Currency).HasMaxLength(3);
             e.Property(x => x.BookingId).HasMaxLength(64);
+        });
+
+        modelBuilder.Entity<Review>(e =>
+        {
+            e.ToTable("reviews");
+            e.HasKey(x => x.Id);
+            e.HasOne(x => x.House).WithMany().HasForeignKey(x => x.HouseId).OnDelete(DeleteBehavior.Cascade);
+            e.HasOne<Booking>().WithMany().HasForeignKey(x => x.BookingId).OnDelete(DeleteBehavior.SetNull);
+            e.HasMany(x => x.Mentions).WithOne(x => x.Review).HasForeignKey(x => x.ReviewId).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.Id).HasMaxLength(64);
+            e.Property(x => x.Platform).HasMaxLength(100);
+            e.Property(x => x.GuestName).HasMaxLength(200);
+            e.Property(x => x.Score).HasPrecision(4, 2);
+            e.Property(x => x.Scores).HasColumnType("jsonb");
+            e.Property(x => x.Language).HasMaxLength(2);
+            e.Property(x => x.ReplyBy).HasMaxLength(200);
+            e.Property(x => x.ReplyError).HasMaxLength(500);
+            e.HasIndex(x => new { x.HouseId, x.WrittenAt });
+            // What waits for the model: few rows, however many reviews there are.
+            e.HasIndex(x => x.WrittenAt).HasDatabaseName("ix_reviews_to_sort").HasFilter("sorted_at IS NULL AND text IS NOT NULL");
+            e.HasIndex(x => x.ReplyState).HasDatabaseName("ix_reviews_to_answer").HasFilter("reply_state = 'Ready' OR (reply_state = 'None' AND NOT replied AND text IS NOT NULL)");
+        });
+
+        modelBuilder.Entity<ReviewMention>(e =>
+        {
+            e.ToTable("review_mentions");
+            e.HasKey(x => new { x.ReviewId, x.Topic, x.Good });
+            e.Property(x => x.Topic).HasMaxLength(40);
         });
     }
 }

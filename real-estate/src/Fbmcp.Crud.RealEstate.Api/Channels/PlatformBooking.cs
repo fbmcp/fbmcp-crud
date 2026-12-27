@@ -83,7 +83,7 @@ internal sealed record PlatformBooking(
             : (amount, Math.Min(commission, amount));
 
     internal static JsonElement Object(JsonElement e, string name) =>
-        e.TryGetProperty(name, out JsonElement v) && v.ValueKind == JsonValueKind.Object ? v : default;
+        e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out JsonElement v) && v.ValueKind == JsonValueKind.Object ? v : default;
 
     internal static string? Text(JsonElement e, string name)
     {

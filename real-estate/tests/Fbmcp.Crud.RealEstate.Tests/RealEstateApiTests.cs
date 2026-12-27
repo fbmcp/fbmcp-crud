@@ -5,6 +5,8 @@ using System.Net;
 using System.Text.Json;
 using Fbmcp.Crud.RealEstate.Api;
 using Fbmcp.Crud.RealEstate.Data;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Fbmcp.Crud.RealEstate.Tests;
 
@@ -179,7 +181,7 @@ public sealed class RealEstateApiTests(ApiFactory api) : IClassFixture<ApiFactor
         // Moving a booking onto itself is not a clash.
         Assert.Equal(HttpStatusCode.OK, (await c.Put($"{url}/{first.Id}", Stay(new(2026, 5, 1), new(2026, 5, 4)))).StatusCode);
 
-        List<BookingDto> may = await (await c.GetAsync($"{url}?from=2026-05-01&to=2026-06-01")).Read<List<BookingDto>>();
+        IReadOnlyList<BookingDto> may = await (await c.GetAsync($"{url}?from=2026-05-01&to=2026-06-01")).Items<BookingDto>();
         Assert.Equal(3, may.Count);
     }
 
@@ -201,7 +203,7 @@ public sealed class RealEstateApiTests(ApiFactory api) : IClassFixture<ApiFactor
         Assert.Equal(new DateOnly(2027, 3, 1), done.Next!.DueDate);
         Assert.Equal(MaintenanceStatus.Planned, done.Next.Status);
 
-        List<LedgerDto> ledger = await (await c.GetAsync($"/api/v1/houses/{h.Id}/ledger")).Read<List<LedgerDto>>();
+        IReadOnlyList<LedgerDto> ledger = await (await c.GetAsync($"/api/v1/houses/{h.Id}/ledger")).Items<LedgerDto>();
         LedgerDto cost = Assert.Single(ledger);
         Assert.Equal(95m, cost.Amount);
         Assert.Equal(LedgerKind.Expense, cost.Kind);
@@ -211,13 +213,13 @@ public sealed class RealEstateApiTests(ApiFactory api) : IClassFixture<ApiFactor
         MaintenanceSaved again = await (await c.Put($"{url}/{created.Task.Id}",
             Task("Gas safety check", new(2026, 3, 1), MaintenanceStatus.Done, Recurrence.Yearly, actual: 110m))).Read<MaintenanceSaved>();
         Assert.Null(again.Next);
-        Assert.Equal(110m, Assert.Single(await (await c.GetAsync($"/api/v1/houses/{h.Id}/ledger")).Read<List<LedgerDto>>()).Amount);
-        Assert.Equal(2, (await (await c.GetAsync(url)).Read<List<MaintenanceDto>>()).Count);
-        Assert.Single(await (await c.GetAsync($"{url}?open=true")).Read<List<MaintenanceDto>>());
+        Assert.Equal(110m, Assert.Single(await (await c.GetAsync($"/api/v1/houses/{h.Id}/ledger")).Items<LedgerDto>()).Amount);
+        Assert.Equal(2, (await (await c.GetAsync(url)).Items<MaintenanceDto>()).Count);
+        Assert.Single(await (await c.GetAsync($"{url}?open=true")).Items<MaintenanceDto>());
 
         // Deleting the task deletes its expense.
         Assert.Equal(HttpStatusCode.NoContent, (await c.DeleteAsync($"{url}/{created.Task.Id}")).StatusCode);
-        Assert.Empty(await (await c.GetAsync($"/api/v1/houses/{h.Id}/ledger")).Read<List<LedgerDto>>());
+        Assert.Empty(await (await c.GetAsync($"/api/v1/houses/{h.Id}/ledger")).Items<LedgerDto>());
     }
 
     [Fact]
@@ -414,7 +416,7 @@ public sealed class RealEstateApiTests(ApiFactory api) : IClassFixture<ApiFactor
         Assert.Equal(850m, (await (await c.GetAsync("/api/v1/summary")).Read<PortfolioSummary>()).IncomeMonth);
 
         string ledger = $"/api/v1/houses/{h.Id}/ledger";
-        LedgerDto entry = Assert.Single(await (await c.GetAsync(ledger)).Read<List<LedgerDto>>());
+        LedgerDto entry = Assert.Single(await (await c.GetAsync(ledger)).Items<LedgerDto>());
         Assert.Equal((LedgerKind.Income, LedgerCategory.Rent, t.Id), (entry.Kind, entry.Category, entry.TenancyId));
         Assert.Equal(HttpStatusCode.NoContent, (await c.DeleteAsync($"{ledger}/{entry.Id}")).StatusCode);
         Assert.Null(Assert.Single(await (await c.GetAsync(lets)).Read<List<TenancyDto>>()).Rents[0].PaidOn);
@@ -422,7 +424,7 @@ public sealed class RealEstateApiTests(ApiFactory api) : IClassFixture<ApiFactor
         // Paid again, the money stays when the tenancy goes, and with the house everything goes.
         await (await c.Post(pay, new RentPaidInput(new(2026, 3, 1)))).Read<TenancyDto>();
         Assert.Equal(HttpStatusCode.NoContent, (await c.DeleteAsync($"{lets}/{t.Id}")).StatusCode);
-        Assert.Null(Assert.Single(await (await c.GetAsync(ledger)).Read<List<LedgerDto>>()).TenancyId);
+        Assert.Null(Assert.Single(await (await c.GetAsync(ledger)).Items<LedgerDto>()).TenancyId);
         TenancyDto next = await (await c.Post(lets, Let(new(2026, 3, 1), null))).Read<TenancyDto>();
         await (await c.Post($"{lets}/{next.Id}/rents", new RentPaidInput(new(2026, 3, 1)))).Read<TenancyDto>();
         Assert.Equal(HttpStatusCode.NoContent, (await c.DeleteAsync($"/api/v1/houses/{h.Id}")).StatusCode);
@@ -483,6 +485,74 @@ public sealed class RealEstateApiTests(ApiFactory api) : IClassFixture<ApiFactor
         Assert.Empty(await (await other.GetAsync("/api/v1/maintenance")).Read<List<MaintenanceDto>>());
         Assert.Empty(await (await other.GetAsync("/api/v1/tenancies")).Read<List<TenancyDto>>());
         Assert.Empty(await (await other.GetAsync("/api/v1/ledger?from=2026-03-01&to=2026-04-01")).Read<List<LedgerDto>>());
+    }
+
+    [Fact]
+    public async Task No_list_of_a_house_leaves_something_out_without_saying_so()
+    {
+        // Today is 15 March 2026. Each list is longer than one page can be.
+        HttpClient c = api.As("crud-long");
+        HouseDto h = await NewHouse(c);
+        await using (AsyncServiceScope scope = api.Services.CreateAsyncScope())
+        {
+            RealEstateDbContext db = scope.ServiceProvider.GetRequiredService<RealEstateDbContext>();
+            // The newest booking ends on 1 March 2026; one more arrives this week.
+            await db.Database.ExecuteSqlAsync(
+                $"""
+                 INSERT INTO bookings (id, house_id, guest_name, check_in, check_out, guests, channel, gross_amount, fees, status, created_at, updated_at)
+                 SELECT gen_random_uuid(), {h.Id}, 'Guest ' || i, date '2026-03-01' - i, date '2026-03-01' - i + 1, 1, 'Direct', 100, 0, 'Confirmed', now(), now()
+                 FROM generate_series(1, 2100) i
+                 """);
+            // All on the same day, so that only the id says which comes first.
+            await db.Database.ExecuteSqlAsync(
+                $"""
+                 INSERT INTO ledger_entries (id, house_id, date, kind, category, amount, created_at, updated_at)
+                 SELECT gen_random_uuid(), {h.Id}, date '2025-06-01', 'Expense', 'Utilities', i, timestamptz '2025-06-01', now() FROM generate_series(1, 1200) i
+                 """);
+            await db.Database.ExecuteSqlAsync(
+                $"""
+                 INSERT INTO maintenance_tasks (id, house_id, title, category, priority, due_date, status, recurrence, completed_on, created_at, updated_at)
+                 SELECT gen_random_uuid(), {h.Id}, 'Old ' || i, 'Safety', 'Normal', date '2025-01-01' - i, 'Done', 'None', date '2025-01-01', now(), now() FROM generate_series(1, 2100) i
+                 UNION ALL
+                 SELECT gen_random_uuid(), {h.Id}, 'Late ' || i, 'Safety', 'Normal', date '2026-03-01' - i, 'Planned', 'None', null, now(), now() FROM generate_series(1, 60) i
+                 """);
+        }
+        BookingDto next = await (await c.Post($"/api/v1/houses/{h.Id}/bookings", Stay(new(2026, 3, 17), new(2026, 3, 19)))).Read<BookingDto>();
+
+        async Task<List<T>> All<T>(string list, int expected)
+        {
+            List<T> rows = [];
+            for (int page = 1; page == 1 || rows.Count < expected; page++)
+            {
+                PageOf<T> p = await (await c.GetAsync($"/api/v1/houses/{h.Id}/{list}?page={page}&pageSize=500")).Read<PageOf<T>>();
+                Assert.Equal(expected, p.Total);
+                Assert.NotEmpty(p.Items);
+                rows.AddRange(p.Items);
+            }
+            return rows;
+        }
+
+        List<BookingDto> stays = await All<BookingDto>("bookings", 2101);
+        Assert.Equal(next.Id, stays[0].Id);
+        Assert.Equal(2101, stays.Select(b => b.Id).Distinct().Count());
+        Assert.Equal(1200, (await All<LedgerDto>("ledger", 1200)).Select(e => e.Id).Distinct().Count());
+        List<MaintenanceDto> tasks = await All<MaintenanceDto>("maintenance", 2160);
+        Assert.Equal(["Late 60", "Late 59"], tasks.Take(2).Select(t => t.Title));
+        Assert.Equal(["Late 1", "Old 1", "Old 2"], tasks.Skip(59).Take(3).Select(t => t.Title));
+
+        PageOf<BookingDto> first = await (await c.GetAsync($"/api/v1/houses/{h.Id}/bookings")).Read<PageOf<BookingDto>>();
+        Assert.Equal((100, 2101), (first.Items.Count, first.Total));
+        PageOf<BookingDto> beyond = await (await c.GetAsync($"/api/v1/houses/{h.Id}/bookings?page=99")).Read<PageOf<BookingDto>>();
+        Assert.Equal((0, 2101), (beyond.Items.Count, beyond.Total));
+        foreach (string wrong in new[] { "page=0", "pageSize=0", "pageSize=501" })
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, (await c.GetAsync($"/api/v1/houses/{h.Id}/ledger?{wrong}")).StatusCode);
+        }
+
+        // The arrival is not hidden behind the sixty late tasks.
+        PortfolioSummary s = await (await c.GetAsync("/api/v1/summary")).Read<PortfolioSummary>();
+        Assert.Equal(60, s.Upcoming.Count(u => u.Overdue));
+        Assert.Contains(s.Upcoming, u => u.Kind == UpcomingKind.CheckIn && u.ItemId == next.Id);
     }
 
     [Fact]

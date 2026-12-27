@@ -9,52 +9,103 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Fbmcp.Crud.RealEstate.Api.Channels;
 
-/// <summary>Guests who wait for the owner's answer. Only Airbnb asks; Booking.com books at once.</summary>
+/// <summary>
+/// Guests who wait for the owner's answer. Only Airbnb asks; Booking.com books at once. The newest are read every
+/// minute. All that can still wait are read less often the more there are, to learn what was answered elsewhere.
+/// </summary>
 internal sealed class ChannelRequests(RealEstateDbContext db, ChannexClient channex, TimeProvider time)
 {
     /// <summary>How long Airbnb waits for an answer to a request to book or an inquiry.</summary>
     public static readonly TimeSpan AnswerTime = TimeSpan.FromHours(24);
 
-    /// <summary>The newest 300 of a kind: far more than can wait at one time.</summary>
-    private const int Pages = 3;
+    /// <summary>Channex forgets a request after a month.</summary>
+    private static readonly TimeSpan Kept = TimeSpan.FromDays(32);
+
+    /// <summary>Read twice, in case a request reaches the list late.</summary>
+    private static readonly TimeSpan Overlap = TimeSpan.FromMinutes(10);
+
+    private static readonly TimeSpan Often = TimeSpan.FromMinutes(1);
+    private static readonly TimeSpan PerPage = TimeSpan.FromSeconds(10);
 
     private static readonly (string Event, ChannelRequestKind Kind)[] Kinds =
         [("reservation_request", ChannelRequestKind.Booking), ("alteration_request", ChannelRequestKind.Change), ("inquiry", ChannelRequestKind.Inquiry)];
 
+    /// <summary>Reads what is due.</summary>
     public async Task ReadAsync(CancellationToken ct)
     {
-        Dictionary<string, Guid> houses = [];
+        DateTimeOffset now = time.GetUtcNow(), oldest = now - AnswerTime;
+        ChannelProgress progress = await db.ChannelProgress.AsNoTracking().FirstAsync(ct);
+        if (progress.RequestsNextAt > now)
+        {
+            return;
+        }
+        // Set before, so a reading that breaks off is not begun again at once. An announcement during it sets it again.
+        DateTimeOffset next = now + Often;
+        await db.ChannelProgress.ExecuteUpdateAsync(u => u.SetProperty(p => p.RequestsNextAt, next), ct);
+        await db.ChannelRequests.Where(r => r.Kind != ChannelRequestKind.Change && r.MadeAt <= oldest).ExecuteDeleteAsync(ct);
+        bool full = progress.RequestsReadAt is null || progress.RequestsFullAt is null || progress.RequestsFullAt <= now;
+        int pages = 0;
         if (await db.ChannelAccounts.AnyAsync(a => a.Active && a.Platform == "Airbnb", ct))
         {
-            houses = await db.Channels.AsNoTracking().Where(c => c.PropertyId != null)
-                .ToDictionaryAsync(c => c.PropertyId!, c => c.HouseId, StringComparer.Ordinal, ct);
-        }
-        DateTimeOffset oldest = time.GetUtcNow() - AnswerTime;
-        Dictionary<string, ChannelRequest> waiting = new(StringComparer.Ordinal);
-        foreach ((string name, ChannelRequestKind kind) in houses.Count > 0 ? Kinds : [])
-        {
-            foreach (JsonElement item in await channex.ListAsync($"live_feed?filter[event]={name}&order[inserted_at]=desc", Pages, ct))
+            HashSet<string> waiting = new(StringComparer.Ordinal);
+            foreach ((string name, ChannelRequestKind kind) in Kinds)
             {
-                if (Read(item, kind, houses) is { } r && (kind == ChannelRequestKind.Change || r.MadeAt > oldest))
+                DateTimeOffset upTo = !full ? progress.RequestsReadAt!.Value - Overlap : kind == ChannelRequestKind.Change ? now - Kept : oldest;
+                await foreach (IReadOnlyList<JsonElement> page in channex.ListAsync($"live_feed?filter[event]={name}&order[inserted_at]=desc", CallKind.Bookings, ct))
                 {
-                    waiting[r.Id] = r;
+                    pages++;
+                    waiting.UnionWith(await SaveAsync(page, kind, oldest, ct));
+                    // The newest come first, so all that follow are older still.
+                    if (PlatformBooking.Time(PlatformBooking.Object(page[^1], "attributes")) < upTo)
+                    {
+                        break;
+                    }
                 }
             }
-        }
-        foreach (ChannelRequest old in await db.ChannelRequests.ToListAsync(ct))
-        {
-            if (waiting.Remove(old.Id, out ChannelRequest? now))
+            if (full)
             {
-                db.Entry(old).CurrentValues.SetValues(now);
+                await db.ChannelRequests.Where(r => !waiting.Contains(r.Id)).ExecuteDeleteAsync(ct);
+            }
+        }
+        else
+        {
+            await db.ChannelRequests.ExecuteDeleteAsync(ct);
+        }
+        TimeSpan wait = PerPage * pages;
+        DateTimeOffset all = now + (wait > Often ? wait : Often);
+        await db.ChannelProgress.ExecuteUpdateAsync(u => u.SetProperty(p => p.RequestsReadAt, now)
+            .SetProperty(p => p.RequestsFullAt, p => full ? all : p.RequestsFullAt), ct);
+    }
+
+    /// <summary>Saves those that wait and removes those that are answered. Returns the ids that wait.</summary>
+    private async Task<List<string>> SaveAsync(IReadOnlyList<JsonElement> page, ChannelRequestKind kind, DateTimeOffset oldest, CancellationToken ct)
+    {
+        string[] properties = [.. page.Select(i => PlatformBooking.Text(PlatformBooking.Object(i, "attributes"), "property_id")).OfType<string>().Distinct()];
+        string[] ids = [.. page.Select(i => PlatformBooking.Text(i, "id")).OfType<string>()];
+        Dictionary<string, Guid> houses = await db.Channels.AsNoTracking().Where(c => properties.Contains(c.PropertyId!))
+            .ToDictionaryAsync(c => c.PropertyId!, c => c.HouseId, StringComparer.Ordinal, ct);
+        Dictionary<string, ChannelRequest> known = await db.ChannelRequests.Where(r => ids.Contains(r.Id)).ToDictionaryAsync(r => r.Id, StringComparer.Ordinal, ct);
+        List<string> waiting = [];
+        foreach (JsonElement item in page)
+        {
+            if (Read(item, kind, houses) is not { } r || (kind != ChannelRequestKind.Change && r.MadeAt <= oldest) || waiting.Contains(r.Id))
+            {
+                continue;
+            }
+            waiting.Add(r.Id);
+            if (known.Remove(r.Id, out ChannelRequest? old))
+            {
+                db.Entry(old).CurrentValues.SetValues(r);
             }
             else
             {
-                db.ChannelRequests.Remove(old);
+                db.ChannelRequests.Add(r);
             }
         }
-        db.ChannelRequests.AddRange(waiting.Values);
+        db.ChannelRequests.RemoveRange(known.Values);
         await db.SaveChangesAsync(ct);
         db.ChangeTracker.Clear();
+        return waiting;
     }
 
     /// <summary>How Channex wants the answer to each kind of request.</summary>

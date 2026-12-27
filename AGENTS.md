@@ -14,6 +14,7 @@ Follow these rules whenever you read, modify, or document `fbmcp-crud`.
    - `docs/features/<feature>.md` has one file per concrete implemented feature.
 5. **Keep `index.md` synchronized.** Whenever you add, rename, or remove a markdown document, update `index.md` in the same change.
 6. **Preserve OpenAPI snapshots.** Do not delete committed OpenAPI JSON snapshots (`real-estate/docs/api/real-estate.openapi.json`, `monitoring/docs/api/monitoring.openapi.json`). Update them when API contracts change.
+7. **No documents in code comments.** Never name, link to, or cite a documentation file (`*.md`) in a code comment, docstring, or configuration-file comment. Write the reason in the comment itself. When you edit a comment that names one, remove the reference. Files the program reads or packages at run time are not documentation files.
 
 ## Repository Layout
 

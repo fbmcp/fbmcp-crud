@@ -35,6 +35,12 @@ public enum ChannelChangeKind { Nights, Prices }
 /// <summary>What a guest waits for: a stay (Booking), another date or price for one they have (Change), or an answer to a question (Inquiry).</summary>
 public enum ChannelRequestKind { Booking, Change, Inquiry }
 
+/// <summary>
+/// The owner's reply to a review. None: there is none yet; Ready: a text waits for the owner; Sending: it is on its way;
+/// Sent: the platform has it but does not show it yet; Posted: it is under the review; Discarded: the owner wants none.
+/// </summary>
+public enum ReplyState { None, Ready, Sending, Sent, Posted, Discarded }
+
 public enum LedgerKind { Income, Expense }
 
 /// <summary>
@@ -223,6 +229,12 @@ public sealed class MaintenanceTask
     public decimal? ActualCost { get; set; }
     public DateOnly? CompletedOn { get; set; }
     public Recurrence Recurrence { get; set; }
+
+    /// <summary>
+    /// What guests complained about, when the task is for that. Once it is done, only complaints written later count.
+    /// </summary>
+    public string? ReviewTopic { get; set; }
+
     public string? Notes { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }
@@ -283,16 +295,40 @@ public sealed class ChannelLink
     /// <summary>The house is in its owner's group at the channel manager.</summary>
     public bool Grouped { get; set; }
 
-    /// <summary>The day everything was last put in the queue, whether or not it had changed.</summary>
-    public DateOnly? FullOn { get; set; }
+    /// <summary>When everything is put in the queue again, changed or not. Each house has its own time of the day.</summary>
+    public DateTimeOffset? NextFullAt { get; set; }
+
+    /// <summary>One worker sends for this house until then; null: none does.</summary>
+    public DateTimeOffset? ClaimedUntil { get; set; }
+
+    /// <summary>Channex said that this house has a new booking version, which was not looked for yet.</summary>
+    public DateTimeOffset? BookingsAskedAt { get; set; }
+
+    /// <summary>When to look at this house's platform accounts; null: only when all accounts are read.</summary>
+    public DateTimeOffset? AccountsNextAt { get; set; }
+
+    /// <summary>The owner may be linking an account: its accounts are looked at every minute until then.</summary>
+    public DateTimeOffset? AccountsUntil { get; set; }
+
+    /// <summary>The calls of the last minute, and until when Channex wants no more for this house.</summary>
+    public List<DateTimeOffset> NightCalls { get; set; } = [];
+
+    public List<DateTimeOffset> PriceCalls { get; set; } = [];
+    public DateTimeOffset? NightsBlockedUntil { get; set; }
+    public DateTimeOffset? PricesBlockedUntil { get; set; }
 
     public DateTimeOffset? LastSentAt { get; set; }
     public DateTimeOffset? LastReceivedAt { get; set; }
 
-    /// <summary>When Channex was last asked for bookings, with or without any.</summary>
-    public DateTimeOffset? LastCheckedAt { get; set; }
+    /// <summary>Channex's reviews are switched on for the house.</summary>
+    public bool ReviewsOn { get; set; }
+
+    /// <summary>When all reviews of the house are read again; null: they never were.</summary>
+    public DateTimeOffset? ReviewsNextAt { get; set; }
 
     public string? SendError { get; set; }
+
+    /// <summary>A booking of this house could not be read. What is free is not known, so no night may open.</summary>
     public string? ReceiveError { get; set; }
 
     /// <summary>Failed tries to make or update the house's place there, and when to try again.</summary>
@@ -319,8 +355,78 @@ public sealed class ChannelChange
     /// <summary>The day after the last night.</summary>
     public DateOnly To { get; set; }
 
+    /// <summary>Nothing changed; it is sent once a day to be sure. It goes after everything else.</summary>
+    public bool Routine { get; set; }
+
+    /// <summary>A night of it may open, so it waits until the bookings were read again. Its taken nights are closed there already.</summary>
+    public bool NeedsReading { get; set; }
+
     public int Attempts { get; set; }
     public DateTimeOffset? RetryAt { get; set; }
+}
+
+/// <summary>How far this installation is with reading from Channex. One row.</summary>
+public sealed class ChannelProgress
+{
+    public const int Only = 1;
+
+    public int Id { get; set; } = Only;
+
+    /// <summary>When all waiting bookings were last read to the end.</summary>
+    public DateTimeOffset? ReadAt { get; set; }
+
+    /// <summary>The last change that was in the queue before that reading began: nights freed up to there may open.</summary>
+    public long ReadUpTo { get; set; }
+
+    /// <summary>How many pages that reading had.</summary>
+    public int ReadPages { get; set; }
+
+    /// <summary>Failed readings, and when to try again.</summary>
+    public int ReadFailures { get; set; }
+
+    public DateTimeOffset? ReadRetryAt { get; set; }
+
+    /// <summary>Someone asked for a reading now.</summary>
+    public DateTimeOffset? BookingsAskedAt { get; set; }
+
+    /// <summary>When nights last opened. A guest may have booked one just before, so the bookings are read again after it.</summary>
+    public DateTimeOffset? OpenedAt { get; set; }
+
+    /// <summary>When all platform accounts are read again.</summary>
+    public DateTimeOffset? AccountsNextAt { get; set; }
+
+    /// <summary>When the newest guests' requests are read again, and when all of them are.</summary>
+    public DateTimeOffset? RequestsNextAt { get; set; }
+
+    public DateTimeOffset? RequestsFullAt { get; set; }
+
+    /// <summary>When the requests were last read: older ones are known.</summary>
+    public DateTimeOffset? RequestsReadAt { get; set; }
+
+    /// <summary>When the newest reviews are read again, when those of the last months are, and when they were last read.</summary>
+    public DateTimeOffset? ReviewsNextAt { get; set; }
+
+    public DateTimeOffset? ReviewsFullAt { get; set; }
+    public DateTimeOffset? ReviewsReadAt { get; set; }
+}
+
+/// <summary>
+/// The calls Channex allows for the whole installation, counted here so that every running copy keeps to them and a
+/// restart forgets nothing.
+/// </summary>
+public sealed class ChannelBudget
+{
+    public string Name { get; set; } = "";
+
+    /// <summary>How many calls were free at <see cref="CountedAt"/>. More become free with time.</summary>
+    public double Free { get; set; }
+
+    public DateTimeOffset CountedAt { get; set; }
+
+    /// <summary>Failures in a row, and until when no call goes out.</summary>
+    public int Failures { get; set; }
+
+    public DateTimeOffset? PausedUntil { get; set; }
 }
 
 /// <summary>
@@ -354,6 +460,9 @@ public sealed class ChannelAccount
     /// <summary>When the bookings it already had were asked for; null: not yet.</summary>
     public DateTimeOffset? ImportedAt { get; set; }
 
+    /// <summary>When it was last in Channex's list.</summary>
+    public DateTimeOffset SeenAt { get; set; }
+
     public string? Error { get; set; }
 }
 
@@ -380,4 +489,112 @@ public sealed class ChannelRequest
     public string? BookingId { get; set; }
 
     public DateTimeOffset MadeAt { get; set; }
+}
+
+/// <summary>
+/// What a guest wrote about a stay at a platform. The platform's words change only when the platform changes them; what
+/// it says is about (<see cref="Mentions"/>) and the reply are kept here.
+/// </summary>
+public sealed class Review
+{
+    /// <summary>The channel manager's id of the review.</summary>
+    public string Id { get; set; } = "";
+
+    public Guid HouseId { get; set; }
+    public House? House { get; set; }
+    public Guid? BookingId { get; set; }
+
+    /// <summary>The platform's name, such as Airbnb.</summary>
+    public string Platform { get; set; } = "";
+
+    public string? GuestName { get; set; }
+
+    /// <summary>Null: the guest gave only a score, or the review is still <see cref="Hidden"/>.</summary>
+    public string? Text { get; set; }
+
+    /// <summary>Counts the texts it had, so nothing that was worked out from an old one is saved with a new one.</summary>
+    public int TextVersion { get; set; }
+
+    /// <summary>Out of 10.</summary>
+    public decimal? Score { get; set; }
+
+    /// <summary>The platform's scores by subject, as JSON.</summary>
+    public string Scores { get; set; } = "{}";
+
+    /// <summary>The labels the guest picked at Airbnb.</summary>
+    public List<string> Tags { get; set; } = [];
+
+    /// <summary>Airbnb shows it only once the owner reviewed the guest too. Until then nothing of it is kept here.</summary>
+    public bool Hidden { get; set; }
+
+    /// <summary>The platform has a reply of the owner, from here or from anywhere else.</summary>
+    public bool Replied { get; set; }
+
+    public DateTimeOffset WrittenAt { get; set; }
+
+    /// <summary>Until when it can be answered, when the platform says so.</summary>
+    public DateTimeOffset? AnswerBy { get; set; }
+
+    /// <summary>When its subjects were found; null: not yet.</summary>
+    public DateTimeOffset? SortedAt { get; set; }
+
+    /// <summary>The owner corrected the subjects, so they stay.</summary>
+    public bool SortedByOwner { get; set; }
+
+    /// <summary>The two letters of the language it is in.</summary>
+    public string? Language { get; set; }
+
+    /// <summary>It tells of something that can hurt people.</summary>
+    public bool Urgent { get; set; }
+
+    /// <summary>The owner has dealt with what was urgent.</summary>
+    public DateTimeOffset? UrgentSeenAt { get; set; }
+
+    /// <summary>The text in English; null: it is in English, or not translated.</summary>
+    public string? English { get; set; }
+
+    public ReplyState ReplyState { get; set; }
+
+    /// <summary>The reply. It is kept only until the platform shows it or the owner discards it.</summary>
+    public string? Reply { get; set; }
+
+    /// <summary>The reply in English; null: it is in English, or not translated yet.</summary>
+    public string? ReplyEnglish { get; set; }
+
+    /// <summary>The owner wrote or changed it, so no other text replaces it.</summary>
+    public bool ReplyEdited { get; set; }
+
+    /// <summary>The guest changed the review after the owner worked on the reply.</summary>
+    public bool ReplyOutdated { get; set; }
+
+    /// <summary>Who approved it, and when it went out.</summary>
+    public string? ReplyBy { get; set; }
+
+    public DateTimeOffset? ReplyAt { get; set; }
+    public string? ReplyError { get; set; }
+
+    /// <summary>One worker works on it until then; null: none does.</summary>
+    public DateTimeOffset? ClaimedUntil { get; set; }
+
+    /// <summary>Failed tries of the work that is next, and when to try again.</summary>
+    public int Attempts { get; set; }
+
+    public DateTimeOffset? RetryAt { get; set; }
+
+    public List<ReviewMention> Mentions { get; } = [];
+}
+
+/// <summary>One subject a review praises or complains about.</summary>
+public sealed class ReviewMention
+{
+    public string ReviewId { get; set; } = "";
+    public Review? Review { get; set; }
+
+    /// <summary>Such as wifi. In small letters.</summary>
+    public string Topic { get; set; } = "";
+
+    public bool Good { get; set; }
+
+    /// <summary>The guest's own words; null: the owner added the subject.</summary>
+    public string? Quote { get; set; }
 }

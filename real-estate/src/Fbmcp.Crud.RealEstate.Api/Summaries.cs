@@ -4,6 +4,7 @@
 using System.Globalization;
 using System.Security.Claims;
 using Fbmcp.Crud.Hosting;
+using Fbmcp.Crud.RealEstate.Api.Reviews;
 using Fbmcp.Crud.RealEstate.Data;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.EntityFrameworkCore;
@@ -50,8 +51,6 @@ internal sealed class Summaries(RealEstateDbContext db, TimeProvider time)
     /// <summary>A task due within this many days is "due soon".</summary>
     public const int DueSoonDays = 14;
 
-    public const int MaxUpcoming = 50;
-
     public async Task<PortfolioSummary> BuildAsync(string owner, Guid? houseId, string? currency, CancellationToken ct)
     {
         DateOnly today = time.Today();
@@ -94,6 +93,14 @@ internal sealed class Summaries(RealEstateDbContext db, TimeProvider time)
                 && (c.SendError != null || c.ReceiveError != null
                     || db.ChannelAccounts.Any(a => a.HouseId == c.HouseId && a.Active && (a.WrongAmount || a.Error != null))))
             .Select(c => c.HouseId).ToListAsync(ct)];
+
+        DateTimeOffset now = time.GetUtcNow();
+        Dictionary<Guid, int> urgent = await db.Reviews.OpenUrgent(now).Where(r => ids.Contains(r.HouseId))
+            .GroupBy(r => r.HouseId).ToDictionaryAsync(g => g.Key, g => g.Count(), ct);
+        Dictionary<Guid, int> replies = await db.Reviews.ReplyReady(now).Where(r => ids.Contains(r.HouseId))
+            .GroupBy(r => r.HouseId).ToDictionaryAsync(g => g.Key, g => g.Count(), ct);
+        ILookup<Guid, string> repeating = (await db.CountTopicsAsync(ids, now, ct))
+            .Where(t => t is { Label: ReviewLabel.KeepsComingUp, HasTask: false }).ToLookup(t => t.HouseId, t => t.Topic);
 
         Dictionary<Guid, House> byId = props.ToDictionary(p => p.Id);
         Dictionary<Guid, DateOnly> firstRecord = await FirstRecordsAsync(ids, ct);
@@ -241,7 +248,8 @@ internal sealed class Summaries(RealEstateDbContext db, TimeProvider time)
                 open.Count(t => t.HouseId == p.Id && t.DueDate < today),
                 upcoming.FirstOrDefault(u => u.HouseId == p.Id),
                 p.Currency, p.PlaceId,
-                requests.GetValueOrDefault(p.Id), twice.GetValueOrDefault(p.Id), problems.Contains(p.Id));
+                requests.GetValueOrDefault(p.Id), twice.GetValueOrDefault(p.Id), problems.Contains(p.Id),
+                urgent.GetValueOrDefault(p.Id), [.. repeating[p.Id]], replies.GetValueOrDefault(p.Id));
         })];
 
         return new PortfolioSummary(
@@ -264,7 +272,7 @@ internal sealed class Summaries(RealEstateDbContext db, TimeProvider time)
                 decimal cost = Sum(costs, paid, [m]);
                 return new MonthFigures(m.ToString("yyyy-MM", CultureInfo.InvariantCulture), Round(inc), Round(cost), Round(inc - cost), Occupancy(ids, [m]));
             })],
-            Upcoming: [.. upcoming.Take(MaxUpcoming)],
+            Upcoming: upcoming,
             Houses: [.. cards.Select(c => c with
             {
                 IncomeMonth = Round(c.IncomeMonth), IncomeYtd = Round(c.IncomeYtd), NetYtd = Round(c.NetYtd), Net12m = Round(c.Net12m),

@@ -8,7 +8,7 @@ See [index.md](./index.md) for the complete documentation map.
 
 | Vertical | Solution | Default Database | Summary |
 | --- | --- | --- | --- |
-| `real-estate` | `real-estate/Fbmcp.Crud.RealEstate.slnx` | `fbmcp_crud_real_estate` | Per-owner houses, bookings, tenancies, nightly prices, maintenance tasks, ledger entries, calendar, portfolio summaries, and optional Channex channel sync. |
+| `real-estate` | `real-estate/Fbmcp.Crud.RealEstate.slnx` | `fbmcp_crud_real_estate` | Per-owner houses, bookings, tenancies, nightly prices, maintenance tasks, ledger entries, calendar, portfolio summaries, optional Channex channel sync, and guests' reviews. |
 | `monitoring` | `monitoring/Fbmcp.Crud.Monitoring.slnx` | `fbmcp_crud_monitoring` | Workspace-scoped incident management, evidence, timelines, MTTA/MTTR summaries, alert deduplication, and Jira/webhook ITSM bridges. |
 | `hotels` | `hotels/Fbmcp.Crud.Hotels.slnx` | `fbmcp_crud_hotels` | Per-owner hotel properties, monthly budgets/targets, and calendar/comp-set events. |
 | `schools` | `schools/Fbmcp.Crud.Schools.slnx` | `fbmcp_crud_schools` | Minimal CRUD host wired to `Fbmcp.Crud.Hosting` and `SchoolsDbContext`. |

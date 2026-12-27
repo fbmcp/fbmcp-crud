@@ -18,7 +18,6 @@ namespace Fbmcp.Crud.RealEstate.Api;
 internal static class BookingEndpoints
 {
     public const int MaxNights = 366;
-    public const int MaxListed = 2000;
     private const int MaxNotes = 4000;
 
     public static void Map(RouteGroupBuilder api)
@@ -31,11 +30,19 @@ internal static class BookingEndpoints
         g.MapGet("/{id:guid}/contact", Contact).WithName("getBookingContact");
     }
 
+    /// <summary>A house's bookings, the latest stay first.</summary>
     /// <param name="from">Only stays that end after this day.</param>
     /// <param name="to">Only stays that start before this day.</param>
-    private static async Task<Results<Ok<List<BookingDto>>, NotFound>> List(
-        Guid houseId, DateOnly? from, DateOnly? to, ClaimsPrincipal user, RealEstateDbContext db, CancellationToken ct)
+    /// <param name="page">From 1.</param>
+    /// <param name="pageSize">1 to 500; absent: 100.</param>
+    private static async Task<Results<Ok<PageOf<BookingDto>>, ValidationProblem, NotFound>> List(
+        Guid houseId, DateOnly? from, DateOnly? to, int? page, int? pageSize, ClaimsPrincipal user, RealEstateDbContext db, CancellationToken ct)
     {
+        Checks checks = Paging.Check(page, pageSize);
+        if (!checks.Ok)
+        {
+            return checks.Problem();
+        }
         if (!await db.Owns(user, houseId, ct))
         {
             return TypedResults.NotFound();
@@ -49,9 +56,9 @@ internal static class BookingEndpoints
         {
             q = q.Where(b => b.CheckIn < t);
         }
-        List<Booking> rows = await q.OrderBy(b => b.CheckIn).Take(MaxListed).ToListAsync(ct);
+        (List<Booking> rows, int total) = await q.OrderByDescending(b => b.CheckIn).ThenBy(b => b.Id).PageAsync(page, pageSize, ct);
         HashSet<Guid> doubled = await db.DoubleBooked(houseId, rows, ct);
-        return TypedResults.Ok(rows.Select(b => b.Dto(doubled.Contains(b.Id))).ToList());
+        return TypedResults.Ok(new PageOf<BookingDto>([.. rows.Select(b => b.Dto(doubled.Contains(b.Id)))], total));
     }
 
     private static async Task<Results<Created<BookingDto>, ValidationProblem, NotFound, Conflict<string>>> Create(

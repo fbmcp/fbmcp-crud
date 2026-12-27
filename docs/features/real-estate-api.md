@@ -12,7 +12,7 @@ Tables (snake_case, `decimal` stored as `numeric(14,2)`, enums stored as strings
 - `bookings`: Short-let stays (`CheckOut > CheckIn` DB check constraint, unique index on `ExternalId`). Tracks `GuestName`, `CheckIn`, `CheckOut`, `Guests`, `Channel`, `GrossAmount`, `Fees`, `Status` (`tentative`, `confirmed`, `cancelled`), `Notes`, and platform fields (`ExternalId`, `RevisionId`, `RevisionAt`, `Source`, `ReservationCode`, `Currency`, `PlatformNotes`, `GuestEmail`, `GuestPhone`).
 - `tenancies`: Long-let agreements (`EndsOn > StartsOn` DB check constraint when `EndsOn` is not null). Tracks `TenantName`, `StartsOn`, `EndsOn`, `MonthlyRent`, `Deposit`, `RentDay` (1–31), `Notes`.
 - `night_prices`: Per-night overrides keyed by `(HouseId, Night)` storing optional `Price` and `MinNights`.
-- `maintenance_tasks`: Tasks with `Title`, `Category`, `Priority`, `DueDate`, `Status`, `Vendor`, `EstimatedCost`, `ActualCost`, `CompletedOn`, `Recurrence` (`none`, `monthly`, `quarterly`, `yearly`), `Notes`.
+- `maintenance_tasks`: Tasks with `Title`, `Category`, `Priority`, `DueDate`, `Status`, `Vendor`, `EstimatedCost`, `ActualCost`, `CompletedOn`, `Recurrence` (`none`, `monthly`, `quarterly`, `yearly`), `Notes`, `ReviewTopic` (what guests complained about, when the task is for that; an update without it leaves it on).
 - `ledger_entries`: Positive money entries (`amount >= 0` DB check constraint) with `Date`, `Kind` (`income`, `expense`), `Category` (`rent`, `mortgage`, `tax`, `insurance`, `utilities`, `maintenance`, `management`, `furnishing`, `other`), `Amount`, `Description`, `MaintenanceTaskId`, `TenancyId`, `RentMonth`. Unique index on `(TenancyId, RentMonth)`. Deleting a tenancy sets `TenancyId` to `NULL` so paid rent history stays in the ledger.
 
 ## Endpoints (`/api/v1`)
@@ -25,7 +25,7 @@ Tables (snake_case, `decimal` stored as `numeric(14,2)`, enums stored as strings
 - `DELETE /houses/{id:guid}` (`deleteHouse`) — Deletes a house inside `LockCalendar`. Returns `409 Conflict` if the house has an open channel link or pending `ChannelChanges`.
 
 ### Bookings (`/api/v1/houses/{houseId:guid}/bookings`)
-- `GET /bookings?from={date}&to={date}` (`listBookings`) — Lists up to `2000` bookings (`CheckOut > from`, `CheckIn < to`), annotated with `doubleBooked`.
+- `GET /bookings?from={date}&to={date}&page={n}&pageSize={n}` (`listBookings`) — Lists bookings (`CheckOut > from`, `CheckIn < to`), the latest first, annotated with `doubleBooked`. Returns a page: `items` and `total`, with `page` (from 1) and `pageSize` (default `100`, at most `500`).
 - `POST /bookings` (`createBooking`) — Creates a booking (max `366` nights, `fees <= grossAmount`). Acquires `LockCalendar` (`SELECT 1 FROM houses WHERE id = ... FOR NO KEY UPDATE`) and returns `409` if non-cancelled nights overlap another non-cancelled booking or tenancy. Queues channel availability updates.
 - `PUT /bookings/{id:guid}` (`updateBooking`) — Replaces a manual booking (with overlap check when extending/uncancelling). For platform bookings (`ExternalId != null`), only `Notes` is updated.
 - `DELETE /bookings/{id:guid}` (`deleteBooking`) — Deletes a manual booking and queues channel availability updates. Returns `409` for platform bookings.
@@ -43,14 +43,14 @@ Tables (snake_case, `decimal` stored as `numeric(14,2)`, enums stored as strings
 - `PUT /prices` (`setPrices`) — Updates `Price` and/or `MinNights` for `all`, `weekend` (Friday and Saturday), or `weekdays` in an inclusive range (max `731` nights), with optional `reset: true` to clear overrides first. Queues channel price updates.
 
 ### Maintenance (`/api/v1/houses/{houseId:guid}/maintenance`)
-- `GET /maintenance?open={bool}` (`listMaintenance`) — Lists up to `2000` tasks ordered by `DueDate`, `Title`, with computed `overdue` flag.
+- `GET /maintenance?open={bool}&page={n}&pageSize={n}` (`listMaintenance`) — Lists tasks with a computed `overdue` flag: open ones first by due day, then the others, latest first. Returns a page: `items` and `total`, with `page` (from 1) and `pageSize` (default `100`, at most `500`).
 - `POST /maintenance` (`createMaintenance`) and `PUT /maintenance/{id:guid}` (`updateMaintenance`) — Saves a task and returns `MaintenanceSaved(Task, Next)`:
   - When `Status == Done` and `ActualCost > 0`, creates or updates a linked `expense` / `maintenance` `LedgerEntry` (`MaintenanceTaskId = task.Id`). Clearing `Done` or setting `ActualCost <= 0` removes the linked ledger entry.
   - When transitioning from not-done to `Done` with `Recurrence != None`, creates the next `Planned` task stepping by 1 month, 3 months, or 1 year until strictly after `CompletedOn`.
 - `DELETE /maintenance/{id:guid}` (`deleteMaintenance`) — Deletes the task and any linked ledger entry.
 
 ### Ledger (`/api/v1/houses/{houseId:guid}/ledger`)
-- `GET /ledger?from={date}&to={date}` (`listLedger`) — Lists up to `5000` entries (`Date >= from`, `Date < to`), newest first.
+- `GET /ledger?from={date}&to={date}&page={n}&pageSize={n}` (`listLedger`) — Lists entries (`Date >= from`, `Date < to`), newest first. Returns a page: `items` and `total`, with `page` (from 1) and `pageSize` (default `100`, at most `500`).
 - `POST /ledger` (`createLedgerEntry`), `PUT /ledger/{id:guid}` (`updateLedgerEntry`), `DELETE /ledger/{id:guid}` (`deleteLedgerEntry`).
 
 ### Calendar, Portfolio Lists, and Summaries
@@ -60,7 +60,7 @@ Tables (snake_case, `decimal` stored as `numeric(14,2)`, enums stored as strings
 - `GET /people` (`listPeople`) — All guests and tenants across active houses (no query parameter so names are not placed in URLs/logs).
 - `GET /ledger?from={date}&to={date}` (`listAllLedger`) — Ledger entries across active houses for 1–366 days.
 - `GET /money?from={date}&to={date}` (`getMoney`) — Income, costs, net, monthly breakdown, category breakdowns, and per-house totals grouped by currency (most houses first) for 1–366 days. Confirmed bookings are prorated evenly per night (`(GrossAmount - Fees) / Nights`) when their currency matches the house currency.
-- `GET /summary?currency={code}` (`getPortfolioSummary`) and `GET /houses/{id:guid}/summary` (`getHouseSummary`) — Computes 12-month monthly figures, month/YTD income/costs/net, short-let occupancy (deduplicating double-booked nights), 12-full-month pre-mortgage ROI (for non-`OwnUse` houses with `PurchasePrice > 0`, positive income, and a first record before the 12-month window), upcoming items (next `30` days, max `50`, including check-ins/outs, move-ins/outs, unpaid rents, and open maintenance), overdue/due-soon (`14` days) task counts, and per-house cards with channel request/problem/double-booking counters.
+- `GET /summary?currency={code}` (`getPortfolioSummary`) and `GET /houses/{id:guid}/summary` (`getHouseSummary`) — Computes 12-month monthly figures, month/YTD income/costs/net, short-let occupancy (deduplicating double-booked nights), 12-full-month pre-mortgage ROI (for non-`OwnUse` houses with `PurchasePrice > 0`, positive income, and a first record before the 12-month window), all upcoming items (next `30` days, including check-ins/outs, move-ins/outs, unpaid rents, and open maintenance), overdue/due-soon (`14` days) task counts, and per-house cards with channel request/problem/double-booking counters.
 
 ## Test of separate owners
 

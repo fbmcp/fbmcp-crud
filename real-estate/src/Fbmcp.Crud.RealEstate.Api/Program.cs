@@ -4,6 +4,7 @@
 using Fbmcp.Crud.Hosting;
 using Fbmcp.Crud.RealEstate.Api;
 using Fbmcp.Crud.RealEstate.Api.Channels;
+using Fbmcp.Crud.RealEstate.Api.Reviews;
 using Fbmcp.Crud.RealEstate.Data;
 using Microsoft.EntityFrameworkCore;
 
@@ -19,6 +20,7 @@ s.AddCrudHosting<RealEstateDbContext>(builder.Configuration, new CrudApiInfo(
     "A user's own houses, their bookings, tenancies, prices, maintenance and money. Every call sees only the signed-in user's houses."));
 s.AddScoped<Summaries>();
 ChannelEndpoints.AddServices(s, builder.Configuration);
+ReviewEndpoints.AddServices(s, builder.Configuration);
 
 WebApplication app = builder.Build();
 RouteGroupBuilder api = await app.UseCrudHostingAsync<RealEstateDbContext>();
@@ -32,6 +34,7 @@ SummaryEndpoints.Map(api);
 CalendarEndpoints.Map(api);
 PortfolioEndpoints.Map(api);
 ChannelEndpoints.Map(api, app);
+ReviewEndpoints.Map(api);
 
 await app.RunAsync();
 

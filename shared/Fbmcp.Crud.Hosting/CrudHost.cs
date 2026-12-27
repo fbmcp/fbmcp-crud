@@ -23,7 +23,7 @@ public sealed record CrudApiInfo(string Title, string Description);
 
 /// <summary>
 /// The parts every fbmcp-crud API shares: portal sign-in through fbmcp-a, CORS for daph, a per-user rate limit,
-/// health checks, one OpenAPI document and enums as kebab-case strings (docs/architecture.md).
+/// health checks, one OpenAPI document and enums as kebab-case strings.
 /// </summary>
 public static class CrudHost
 {

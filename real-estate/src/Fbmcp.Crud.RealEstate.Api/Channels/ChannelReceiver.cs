@@ -1,7 +1,6 @@
 // Copyright (c) 2026 Ioannis Brant-Ioannidis
 // SPDX-License-Identifier: MIT
 
-using System.Net;
 using System.Text.Json;
 using Fbmcp.Crud.RealEstate.Data;
 using Microsoft.EntityFrameworkCore;
@@ -16,21 +15,28 @@ namespace Fbmcp.Crud.RealEstate.Api.Channels;
 internal sealed partial class ChannelReceiver(RealEstateDbContext db, ChannexClient channex, TimeProvider time, ILogger<ChannelReceiver> log)
 {
     /// <summary>
-    /// Reads all that is waiting. Returns the houses with a booking that could not be saved: what is free there is not
-    /// known, so no night may open for them.
+    /// Reads all that is waiting, to the end, and returns how many pages that were. A house with a booking that could not
+    /// be saved is marked: what is free there is not known, so no night may open for it.
     /// </summary>
+    /// <param name="property">Only this one; null: all.</param>
+    /// <param name="between">Runs after each page of a long list.</param>
     /// <exception cref="ChannexException">Not everything was read.</exception>
-    public async Task<HashSet<Guid>> DrainAsync(CancellationToken ct)
+    public async Task<int> DrainAsync(string? property, Func<Task>? between, CancellationToken ct)
     {
-        Dictionary<string, Guid> houses = await db.Channels.AsNoTracking().Where(c => c.PropertyId != null)
-            .ToDictionaryAsync(c => c.PropertyId!, c => c.HouseId, StringComparer.Ordinal, ct);
         var unread = new Dictionary<Guid, string>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        int left = 0;
+        int left = 0, unknown = 0, pages = 0;
         while (true)
         {
             // Received versions leave the list, so the next ones move up to the page after those that stay.
-            IReadOnlyList<JsonElement> page = await channex.FeedAsync((left / ChannexClient.FeedPage) + 1, ct);
+            IReadOnlyList<JsonElement> page = await channex.FeedAsync(property, (left / ChannexClient.FeedPage) + 1, ct);
+            pages++;
+            (string Revision, string? Property)?[] all = [.. page.Select(PlatformBooking.Ids)];
+            string[] properties = [.. all.Select(i => i?.Property).OfType<string>().Distinct()], revisions = [.. all.Select(i => i?.Revision).OfType<string>()];
+            Dictionary<string, Guid> houses = await db.Channels.AsNoTracking().Where(c => properties.Contains(c.PropertyId!))
+                .ToDictionaryAsync(c => c.PropertyId!, c => c.HouseId, StringComparer.Ordinal, ct);
+            // Saved before, but Channex was not told or did not take it.
+            HashSet<string> saved = [.. await db.Bookings.Where(b => revisions.Contains(b.RevisionId!)).Select(b => b.RevisionId!).ToListAsync(ct)];
             bool anyNew = false;
             foreach (JsonElement item in page)
             {
@@ -46,13 +52,16 @@ internal sealed partial class ChannelReceiver(RealEstateDbContext db, ChannexCli
                 if (ids.Property is null || !houses.TryGetValue(ids.Property, out Guid house))
                 {
                     // Not ours to receive: another installation may use the same account.
-                    LogUnknown(log, ids.Revision, ids.Property);
+                    unknown++;
                     left++;
                     continue;
                 }
                 try
                 {
-                    await SaveAsync(house, PlatformBooking.Read(item), ct);
+                    if (!saved.Contains(ids.Revision))
+                    {
+                        await SaveAsync(house, PlatformBooking.Read(item), ct);
+                    }
                 }
                 catch (Exception e) when (e is FormatException or DbUpdateException)
                 {
@@ -73,22 +82,28 @@ internal sealed partial class ChannelReceiver(RealEstateDbContext db, ChannexCli
                 }
                 left += await AcknowledgeAsync(ids.Revision, house, ct) ? 0 : 1;
             }
+            foreach ((Guid house, string why) in unread)
+            {
+                // Marked at once: a long list must not leave time for a night to open.
+                await db.Channels.Where(c => c.HouseId == house && c.ReceiveError != why).ExecuteUpdateAsync(u => u.SetProperty(c => c.ReceiveError, why), ct);
+            }
             if (!anyNew || page.Count < ChannexClient.FeedPage)
             {
                 break;
             }
+            if (between is not null)
+            {
+                await between();
+            }
         }
-
-        DateTimeOffset now = time.GetUtcNow();
-        List<Guid> held = [.. unread.Keys];
-        await db.Channels.Where(c => c.PropertyId != null).ExecuteUpdateAsync(u => u.SetProperty(c => c.LastCheckedAt, now), ct);
-        await db.Channels.Where(c => c.ReceiveError != null && !held.Contains(c.HouseId))
-            .ExecuteUpdateAsync(u => u.SetProperty(c => c.ReceiveError, (string?)null), ct);
-        foreach ((Guid house, string why) in unread)
+        if (unknown > 0)
         {
-            await db.Channels.Where(c => c.HouseId == house).ExecuteUpdateAsync(u => u.SetProperty(c => c.ReceiveError, why), ct);
+            LogUnknown(log, unknown);
         }
-        return [.. held];
+        List<Guid> held = [.. unread.Keys];
+        await db.Channels.Where(c => c.ReceiveError != null && (property == null || c.PropertyId == property) && !held.Contains(c.HouseId))
+            .ExecuteUpdateAsync(u => u.SetProperty(c => c.ReceiveError, (string?)null), ct);
+        return pages;
     }
 
     /// <summary>Whether a later version of the same booking is saved: then this one says nothing any more.</summary>
@@ -104,7 +119,12 @@ internal sealed partial class ChannelReceiver(RealEstateDbContext db, ChannexCli
             await channex.AcknowledgeAsync(revision, ct);
             return true;
         }
-        catch (ChannexException e) when (!e.Down && e.Status != HttpStatusCode.TooManyRequests)
+        catch (ChannexException e) when (e.NotSent)
+        {
+            // Reading comes before telling. It is told when calls are free again.
+            return false;
+        }
+        catch (ChannexException e)
         {
             LogNotAcknowledged(log, e, revision, house);
             return false;
@@ -158,8 +178,8 @@ internal sealed partial class ChannelReceiver(RealEstateDbContext db, ChannexCli
         await tx.CommitAsync(ct);
     }
 
-    [LoggerMessage(1, LogLevel.Warning, "Channex booking version {Revision} is for property {Property}, which no house here has. It is left waiting.")]
-    private static partial void LogUnknown(ILogger log, string revision, string? property);
+    [LoggerMessage(1, LogLevel.Warning, "{Count} booking versions at Channex are for properties that no house here has. They are left waiting.")]
+    private static partial void LogUnknown(ILogger log, int count);
 
     [LoggerMessage(2, LogLevel.Error, "Channex booking version {Revision} of house {House} could not be saved. No night of this house opens until it is.")]
     private static partial void LogUnread(ILogger log, Exception e, string revision, Guid house);

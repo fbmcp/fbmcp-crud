@@ -4,9 +4,11 @@
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using Fbmcp.Crud.Hosting;
 using Fbmcp.Crud.RealEstate.Data;
 using Microsoft.AspNetCore.Http.HttpResults;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 
@@ -23,14 +25,15 @@ internal static partial class ChannelEndpoints
     {
         // Read when first used, so the tests' settings count too.
         s.AddSingleton(_ => ChannexOptions.Read(config));
-        s.AddSingleton<ChannelSignal>();
-        s.AddSingleton<ChannelThrottle>();
-        s.AddSingleton<ChannelPause>();
+        s.AddSingleton<ChannelCalls>();
+        s.AddScoped<ChannelClaims>();
         s.AddScoped<ChannelReceiver>();
         s.AddScoped<ChannelAccounts>();
         s.AddScoped<ChannelRequests>();
         s.AddScoped<ChannelSender>();
-        s.AddScoped<ChannelSync>();
+        s.AddScoped<ChannelReader>();
+        s.AddScoped<ChannelUpkeep>();
+        s.AddScoped<ChannelReviews>();
         s.AddHttpClient<ChannexClient>((sp, http) =>
             {
                 ChannexOptions o = sp.GetRequiredService<ChannexOptions>();
@@ -60,17 +63,29 @@ internal static partial class ChannelEndpoints
         if (o.Enabled && !string.IsNullOrEmpty(o.WebhookSecret))
         {
             byte[] secret = SHA256.HashData(Encoding.UTF8.GetBytes(o.WebhookSecret));
-            // Channex has no portal user: its secret is its sign-in. The message only wakes the worker, and is not even read.
-            app.MapPost("/api/v1/channel-events", (HttpContext http, ChannelSignal signal) =>
+            // Channex has no portal user: its secret is its sign-in. Of the message only its kind and the property are read,
+            // to look there now. What happened is always asked of Channex itself.
+            app.MapPost("/api/v1/channel-events", async (HttpContext http, RealEstateDbContext db, TimeProvider time) =>
                 {
                     byte[] given = SHA256.HashData(Encoding.UTF8.GetBytes(http.Request.Headers[SecretHeader].ToString()));
                     if (!CryptographicOperations.FixedTimeEquals(given, secret))
                     {
                         return Results.Unauthorized();
                     }
-                    signal.Wake();
+                    JsonElement message = default;
+                    try
+                    {
+                        using JsonDocument d = await JsonDocument.ParseAsync(http.Request.Body, default, http.RequestAborted);
+                        message = d.RootElement.ValueKind == JsonValueKind.Object ? d.RootElement.Clone() : default;
+                    }
+                    catch (JsonException)
+                    {
+                        // Then all bookings are looked at.
+                    }
+                    await db.AnnouncedAsync(message, time.GetUtcNow(), http.RequestAborted);
                     return Results.NoContent();
                 })
+                .WithMetadata(new RequestSizeLimitAttribute(1024 * 1024))
                 .AllowAnonymous()
                 .RequireRateLimiting(CrudHost.RateLimitPolicy)
                 .ExcludeFromDescription();
@@ -112,7 +127,7 @@ internal static partial class ChannelEndpoints
             link.State = ChannelLinkState.Open;
             link.DetailsChanged = link.PropertyId is not null;
             link.LiveAt = null;
-            link.FullOn = ChannelHouse.Today(h, now);
+            link.NextFullAt = now.AddDays(1);
             (link.Attempts, link.RetryAt, link.SendError) = (0, null, null);
             db.QueueAll(houseId, ChannelChangeKind.Prices);
             db.QueueAll(houseId, ChannelChangeKind.Nights);
@@ -152,7 +167,8 @@ internal static partial class ChannelEndpoints
     /// Until the first account's bookings are read, every night of the house is closed there.
     /// </summary>
     private static async Task<Results<Ok<ChannelPageDto>, NotFound, Conflict<string>>> Link(
-        Guid houseId, ClaimsPrincipal user, RealEstateDbContext db, ChannexOptions options, ChannexClient channex, ILogger<ChannelAccounts> log, CancellationToken ct)
+        Guid houseId, ClaimsPrincipal user, RealEstateDbContext db, ChannexOptions options, ChannexClient channex, TimeProvider time,
+        ILogger<ChannelAccounts> log, CancellationToken ct)
     {
         if (!await db.Owns(user, houseId, ct))
         {
@@ -171,6 +187,9 @@ internal static partial class ChannelEndpoints
             string group = await GroupAsync(db, channex, user.OwnerId(), ct);
             Uri page = await channex.LinkPageAsync(link.PropertyId!, group, ct);
             await using IDbContextTransaction tx = await db.LockCalendar(houseId, ct);
+            DateTimeOffset now = time.GetUtcNow(), until = now + ChannelAccounts.LinkTime;
+            await db.Channels.Where(c => c.HouseId == houseId)
+                .ExecuteUpdateAsync(u => u.SetProperty(c => c.AccountsNextAt, now).SetProperty(c => c.AccountsUntil, until), ct);
             if (!await db.ChannelAccounts.AnyAsync(a => a.HouseId == houseId && a.ImportedAt != null, ct)
                 && await db.Channels.Where(c => c.HouseId == houseId && !c.NightsHeld)
                     .ExecuteUpdateAsync(u => u.SetProperty(c => c.NightsHeld, true), ct) > 0)
@@ -190,20 +209,20 @@ internal static partial class ChannelEndpoints
 
     /// <summary>Asks the channel manager for news now instead of within the next minute.</summary>
     private static async Task<Results<NoContent, NotFound>> Check(
-        Guid houseId, ClaimsPrincipal user, RealEstateDbContext db, ChannelSignal signal, CancellationToken ct)
+        Guid houseId, ClaimsPrincipal user, RealEstateDbContext db, TimeProvider time, CancellationToken ct)
     {
         if (!await db.Owns(user, houseId, ct))
         {
             return TypedResults.NotFound();
         }
-        signal.Wake();
+        await db.AskAsync(houseId, time.GetUtcNow(), ct);
         return TypedResults.NoContent();
     }
 
     /// <summary>Answers a guest who waits. A yes to nights that are taken here is refused; an inquiry can only get a yes.</summary>
     private static async Task<Results<NoContent, ValidationProblem, NotFound, Conflict<string>>> Answer(
         Guid houseId, string requestId, ChannelAnswerInput body, ClaimsPrincipal user, RealEstateDbContext db, ChannexClient channex,
-        ChannelSignal signal, ILogger<ChannelAccounts> log, CancellationToken ct)
+        TimeProvider time, ILogger<ChannelAccounts> log, CancellationToken ct)
     {
         if (!await db.Owns(user, houseId, ct)
             || await db.ChannelRequests.AsNoTracking().FirstOrDefaultAsync(r => r.Id == requestId && r.HouseId == houseId, ct) is not { } request)
@@ -225,7 +244,7 @@ internal static partial class ChannelEndpoints
         {
             string? decided = await channex.ResolveAsync(requestId, ChannelRequests.Resolution(request.Kind, body), ct);
             await db.ChannelRequests.Where(r => r.Id == requestId).ExecuteDeleteAsync(CancellationToken.None);
-            signal.Wake();
+            await db.AskAsync(houseId, time.GetUtcNow(), CancellationToken.None);
             // The guest may have withdrawn it, or it was answered on Airbnb, and then the first answer stays.
             bool yes = decided is "accept" or "accepted", no = decided is "decline" or "declined" or "cancel" or "cancelled";
             return request.Kind != ChannelRequestKind.Inquiry && (body.Accept ? no : yes)
@@ -292,8 +311,9 @@ internal static partial class ChannelEndpoints
             requests.Add(new ChannelRequestDto(r.Id, r.Kind, r.GuestName, r.CheckIn, r.CheckOut, r.Guests, r.Amount, r.Currency,
                 r.Kind == ChannelRequestKind.Change ? null : r.MadeAt + ChannelRequests.AnswerTime, await ClashOf(db, r, ct)));
         }
+        DateTimeOffset? read = c?.PropertyId is null ? null : await db.ChannelProgress.Select(p => p.ReadAt).FirstOrDefaultAsync(ct);
         return new ChannelStatusDto(options.Enabled, c?.State, c?.RatePlanId is not null, c?.LiveAt is not null && !held, waiting,
-            c?.LastSentAt, c?.LastReceivedAt, c?.LastCheckedAt, c?.ReceiveError ?? c?.SendError,
+            c?.LastSentAt, c?.LastReceivedAt, read, c?.ReceiveError ?? c?.SendError,
             [.. ChannelHouse.Missing(h).Problem().ProblemDetails.Errors.Select(p => new ChannelMissingDto(p.Key, p.Value[0]))],
             [.. accounts.Select(a => new ChannelAccountDto(a.ExternalId, a.Platform, State(a, held), a.Error))],
             requests);

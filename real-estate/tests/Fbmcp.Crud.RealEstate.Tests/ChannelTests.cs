@@ -6,8 +6,10 @@ using System.Net;
 using System.Text.Json.Nodes;
 using Fbmcp.Crud.RealEstate.Api;
 using Fbmcp.Crud.RealEstate.Api.Channels;
+using Fbmcp.Crud.RealEstate.Api.Reviews;
 using Fbmcp.Crud.RealEstate.Data;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -15,7 +17,7 @@ using Microsoft.Extensions.Hosting;
 namespace Fbmcp.Crud.RealEstate.Tests;
 
 /// <summary>The API with a stand-in Channex. The rounds run when a test says so, unless <paramref name="worker"/>.</summary>
-internal sealed class ChannelApi(bool worker = false) : ApiFactory
+internal sealed class ChannelApi(bool worker = false, params (string Key, string Value)[] settings) : ApiFactory
 {
     public const string Secret = "a-stand-in-webhook-secret-of-40-letters!";
 
@@ -23,30 +25,104 @@ internal sealed class ChannelApi(bool worker = false) : ApiFactory
 
     public StandInChannex Channex => _channex ??= new StandInChannex(Time);
 
+    public StandInModel Model { get; } = new();
+
+    /// <summary>The addresses in the settings are asked, not <see cref="Model"/>.</summary>
+    public bool RealModel { get; init; }
+
     protected override void Configure(IWebHostBuilder builder)
     {
         builder.UseSetting("Channex:ApiKey", StandInChannex.Key);
         builder.UseSetting("Channex:WebhookSecret", Secret);
+        // The clock stands still, so a minute's calls must be enough for a whole test.
+        foreach (string limit in (string[])["BookingCallsPerMinute", "BookingCallsPerHour", "CallsPerMinute", "CallsPerDay"])
+        {
+            builder.UseSetting("Channex:" + limit, "100000");
+        }
+        foreach ((string key, string value) in settings)
+        {
+            builder.UseSetting(key.Contains(':', StringComparison.Ordinal) ? key : "Channex:" + key, value);
+        }
         builder.ConfigureServices(s =>
         {
             s.AddHttpClient<ChannexClient>().ConfigurePrimaryHttpMessageHandler(() => Channex).SetHandlerLifetime(Timeout.InfiniteTimeSpan);
+            if (!RealModel)
+            {
+                s.AddHttpClient<ReviewModel>().ConfigurePrimaryHttpMessageHandler(() => Model).SetHandlerLifetime(Timeout.InfiniteTimeSpan);
+            }
             if (!worker)
             {
                 s.Remove(s.Single(d => d.ServiceType == typeof(IHostedService) && d.ImplementationType == typeof(ChannelWorker)));
+                // Only where a model is set. Beside a test that does its work step by step, it would take some of it.
+                if (s.SingleOrDefault(d => d.ServiceType == typeof(IHostedService) && d.ImplementationType == typeof(ReviewWorker)) is { } reviews)
+                {
+                    s.Remove(reviews);
+                }
             }
         });
     }
 
+    /// <summary>What the worker's loops do, one after another and with nothing left to wait for.</summary>
     public async Task Round()
     {
-        await using AsyncServiceScope scope = Services.CreateAsyncScope();
-        await scope.ServiceProvider.GetRequiredService<ChannelSync>().RunAsync(true, CancellationToken.None);
+        await Do<RealEstateDbContext>(async db =>
+        {
+            await db.ChannelProgress.ExecuteUpdateAsync(u => u.SetProperty(p => p.AccountsNextAt, (DateTimeOffset?)null)
+                .SetProperty(p => p.RequestsNextAt, (DateTimeOffset?)null).SetProperty(p => p.RequestsFullAt, (DateTimeOffset?)null));
+        });
+        await Read();
+        await Do<ChannelUpkeep>(async u =>
+        {
+            await u.AccountsAsync(CancellationToken.None);
+            await u.RequestsAsync(CancellationToken.None);
+            await u.DailyAsync(CancellationToken.None);
+        });
+        await Read();
+        await Send();
+        await Read();
     }
 
+    /// <summary>Reads all bookings now, unless a wait forbids it.</summary>
+    public async Task Read()
+    {
+        await Do<RealEstateDbContext>(db => db.ChannelProgress.ExecuteUpdateAsync(u => u.SetProperty(p => p.BookingsAskedAt, Time.Now)));
+        await Do<ChannelReader>(r => r.RunAsync(CancellationToken.None));
+    }
+
+    /// <summary>Sends for every house that can be sent for now. Returns how many times.</summary>
+    public async Task<int> Send()
+    {
+        int n = 0;
+        bool more = true;
+        while (more)
+        {
+            await Do<ChannelSender>(async s => more = await s.SendNextAsync(CancellationToken.None));
+            n += more ? 1 : 0;
+            Assert.True(n < 1000, "It sends for ever.");
+        }
+        return n;
+    }
+
+    /// <summary>Whether something could be sent now.</summary>
     public async Task<bool> HasWork()
     {
+        Guid? house = null;
+        await Do<ChannelClaims>(async c =>
+        {
+            house = await c.TakeAsync(CancellationToken.None);
+            if (house is { } h)
+            {
+                await c.FreeAsync(h);
+            }
+        });
+        return house is not null;
+    }
+
+    public async Task Do<T>(Func<T, Task> what)
+        where T : notnull
+    {
         await using AsyncServiceScope scope = Services.CreateAsyncScope();
-        return await scope.ServiceProvider.GetRequiredService<ChannelSync>().HasWorkAsync(CancellationToken.None);
+        await what(scope.ServiceProvider.GetRequiredService<T>());
     }
 }
 
@@ -92,7 +168,7 @@ public sealed class ChannelTests : IAsyncLifetime
 
     private async Task<ChannelStatusDto> Status(Guid house) => await (await _c.GetAsync($"/api/v1/houses/{house}/channel")).Read<ChannelStatusDto>();
 
-    private async Task<List<BookingDto>> Bookings(Guid house) => await (await _c.GetAsync($"/api/v1/houses/{house}/bookings")).Read<List<BookingDto>>();
+    private async Task<IReadOnlyList<BookingDto>> Bookings(Guid house) => await (await _c.GetAsync($"/api/v1/houses/{house}/bookings?pageSize=500")).Items<BookingDto>();
 
     private int Free(string property, int day) => Channex.Free[(property, D(day))];
 
@@ -198,7 +274,7 @@ public sealed class ChannelTests : IAsyncLifetime
         Channex.Sell(p, "a", D(-10), D(-8), ota: "Airbnb", amount: "200.00", commission: "20.00");
         Channex.Sell(p, "b", D(-6), D(-5), currency: "USD", amount: "999.00", commission: "0");
         await _api.Round();
-        List<BookingDto> all = await Bookings(h);
+        BookingDto[] all = [.. (await Bookings(h)).Reverse()];
         Assert.Equal((220m, 20m, 200m), (all[0].GrossAmount, all[0].Fees, all[0].NetAmount));
         PortfolioSummary s = await (await _c.GetAsync($"/api/v1/summary?houseId={h}")).Read<PortfolioSummary>();
         Assert.Equal(200m, s.IncomeMonth);
@@ -224,15 +300,22 @@ public sealed class ChannelTests : IAsyncLifetime
         Assert.False(opened);
         Assert.Equal([0, 0], new[] { 20, 21 }.Select(d => Free(p, d)));
 
-        // When the bookings cannot be read, nothing is sent at all.
+        // When the bookings cannot be read, no night opens, but a taken one closes.
         BookingDto c = await (await _c.Post($"/api/v1/houses/{h}/bookings", Stay(D(30), D(31)))).Read<BookingDto>();
         await _api.Round();
         await _c.DeleteAsync($"/api/v1/houses/{h}/bookings/{c.Id}");
         Channex.Calls.Clear();
         Channex.Fail = call => call.StartsWith("GET", StringComparison.Ordinal) ? StandInChannex.Answer(HttpStatusCode.BadGateway) : null;
         await _api.Round();
-        Assert.Equal(["GET booking_revisions/feed"], Channex.Calls);
+        Assert.DoesNotContain("POST availability", Channex.Calls);
         Assert.Equal(0, Free(p, 30));
+        await _c.Post($"/api/v1/houses/{h}/bookings", Stay(D(35), D(36)));
+        await _api.Round();
+        Assert.Equal([0, 0], new[] { 30, 35 }.Select(d => Free(p, d)));
+        Channex.Fail = null;
+        _api.Time.Now += TimeSpan.FromMinutes(1);
+        await _api.Round();
+        Assert.Equal([1, 0], new[] { 30, 35 }.Select(d => Free(p, d)));
     }
 
     [Fact]
@@ -356,18 +439,19 @@ public sealed class ChannelTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task While_the_bookings_cannot_be_read_no_call_goes_out_before_the_wait_ends()
+    public async Task When_Channex_asks_to_slow_down_no_call_goes_out_before_the_wait_ends()
     {
         (Guid h, string p) = await Connected();
         await _c.Post($"/api/v1/houses/{h}/bookings", Stay(D(20), D(22)));
         Channex.Fail = _ => StandInChannex.Answer(HttpStatusCode.TooManyRequests, retryAfter: 90);
         await _api.Round();
-        Assert.Single(Channex.Calls);
+        // Channex counts bookings apart from the rest, so each was asked once.
+        Assert.Equal(["GET booking_revisions/feed", "GET channels"], Channex.Calls);
         Channex.Fail = null;
         _api.Time.Now += TimeSpan.FromSeconds(89);
         Assert.False(await _api.HasWork());
         await _api.Round();
-        Assert.Single(Channex.Calls);
+        Assert.Equal(2, Channex.Calls.Count);
         _api.Time.Now += TimeSpan.FromSeconds(1);
         Assert.True(await _api.HasWork());
         await _api.Round();
@@ -417,8 +501,8 @@ public sealed class ChannelTests : IAsyncLifetime
             }
         };
         await _api.Round();
-        Assert.True((await Status(h)).Waiting);
-        await _api.Round();
+        // The second one is a change of its own: it went out in a call of its own.
+        Assert.Equal(2, Channex.Calls.Count(c => c == "POST availability"));
         Assert.Equal([0, 0], new[] { 20, 22 }.Select(d => Free(p, d)));
     }
 
@@ -446,7 +530,7 @@ public sealed class ChannelTests : IAsyncLifetime
             await _c.Post($"/api/v1/houses/{h}/bookings", Stay(D(20 + i), D(21 + i)));
             await _api.Round();
         }
-        Assert.Equal(ChannelThrottle.PerMinute - 1, Channex.Calls.Count(c => c == "POST availability"));
+        Assert.Equal(ChannelSender.PerMinute - 1, Channex.Calls.Count(c => c == "POST availability"));
         Assert.False(await _api.HasWork());
         _api.Time.Now += TimeSpan.FromMinutes(1);
         await _api.Round();
@@ -454,19 +538,18 @@ public sealed class ChannelTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Everything_is_sent_once_a_day_after_two_at_night()
+    public async Task Everything_is_sent_once_a_day_at_the_houses_own_time()
     {
         (_, string p) = await Connected();
         Channex.Free[(p, D(7))] = 0;
-        await _api.Round();
-        Assert.Equal(0, Free(p, 7));
-        // 01:30 in Athens the next day still is the same day there.
-        _api.Time.Now = new DateTimeOffset(2026, 3, 15, 23, 30, 0, TimeSpan.Zero);
+        _api.Time.Now += TimeSpan.FromHours(23);
         await _api.Round();
         Assert.DoesNotContain("POST availability", Channex.Calls);
-        _api.Time.Now = new DateTimeOffset(2026, 3, 16, 0, 30, 0, TimeSpan.Zero);
+        _api.Time.Now += TimeSpan.FromHours(1);
         await _api.Round();
         Assert.Equal([1, 1], new[] { 7, 500 }.Select(d => Free(p, d)));
+        // Free and taken nights go out together: it needs one call for the nights and one for the prices.
+        Assert.Equal((1, 1), (Channex.Calls.Count(c => c == "POST availability"), Channex.Calls.Count(c => c == "POST restrictions")));
     }
 
     [Fact]
@@ -592,6 +675,7 @@ public sealed class ChannelTests : IAsyncLifetime
         await _api.Round();
         Assert.Equal(1, Free(p, 30));
         Channex.Accounts.Clear();
+        _api.Time.Now += TimeSpan.FromMinutes(1);
         await _api.Round();
         Assert.Empty((await Status(h)).Accounts);
     }
@@ -761,7 +845,7 @@ public sealed class ChannelHostTests
             Assert.Equal(HttpStatusCode.Unauthorized, (await channex.PostAsync("/api/v1/channel-events", null)).StatusCode);
             channex.DefaultRequestHeaders.Add(ChannelEndpoints.SecretHeader, ChannelApi.Secret);
             Assert.Equal(HttpStatusCode.NoContent, (await channex.PostAsync("/api/v1/channel-events", null)).StatusCode);
-            await Until(async () => (await (await c.GetAsync($"/api/v1/houses/{h.Id}/bookings")).Read<List<BookingDto>>()).Count == 1);
+            await Until(async () => (await (await c.GetAsync($"/api/v1/houses/{h.Id}/bookings")).Items<BookingDto>()).Count == 1);
         }
         finally
         {
