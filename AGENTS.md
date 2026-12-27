@@ -18,7 +18,7 @@ Follow these rules whenever you read, modify, or document `fbmcp-crud`.
 
 ## Repository Layout
 
-- `Directory.Build.props` — Shared .NET 10 settings (`net10.0`, `Nullable=enable`, `TreatWarningsAsErrors=true`, `AnalysisLevel=latest-recommended`, `Version=4.0.0`, `AspNetPatch=10.0.15`, `FbmcpARoot=../fbmcp-a`).
+- `Directory.Build.props` — Shared .NET 10 settings (`net10.0`, `Nullable=enable`, `TreatWarningsAsErrors=true`, `AnalysisLevel=latest-recommended`, `Version=4.1.0`, `AspNetPatch=10.0.15`, `FbmcpARoot=../fbmcp-a`).
 - `global.json` — Pins .NET SDK `10.0.100` (`rollForward: latestFeature`).
 - `shared/Fbmcp.Crud.Hosting/` — Shared ASP.NET Core hosting, auth wiring, validation (`Checks`), rate limiting, CORS, health checks, and OpenAPI setup.
 - `real-estate/` — `Fbmcp.Crud.RealEstate.slnx` (`Api`, `Data`, `Tests`, `docs/api/real-estate.openapi.json`).

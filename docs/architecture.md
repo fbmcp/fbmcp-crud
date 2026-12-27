@@ -8,7 +8,7 @@
 - `Directory.Build.props` applies common build settings to every project:
   - `TargetFramework=net10.0`, `LangVersion=latest`, `Nullable=enable`, `ImplicitUsings=enable`
   - `TreatWarningsAsErrors=true`, `AnalysisLevel=latest-recommended`, `Deterministic=true`
-  - `Version=4.0.0`, `AspNetPatch=10.0.15`
+  - `Version=4.1.0`, `AspNetPatch=10.0.15`
   - `FbmcpARoot` defaults to `$(MSBuildThisFileDirectory)../fbmcp-a` so `Fbmcp.Crud.Hosting` can reference `$(FbmcpARoot)/src/Fbmcp.Auth.Client/Fbmcp.Auth.Client.csproj`.
 - Each vertical has its own `.slnx` solution referencing `shared/Fbmcp.Crud.Hosting`, its `*.Api` project, its `*.Data` project, and its `*.Tests` project:
   - `real-estate/Fbmcp.Crud.RealEstate.slnx`
