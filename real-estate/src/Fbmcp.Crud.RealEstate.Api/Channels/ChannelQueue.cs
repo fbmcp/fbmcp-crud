@@ -28,6 +28,27 @@ internal static class ChannelQueue
     public static void QueueAll(this RealEstateDbContext db, Guid houseId, ChannelChangeKind kind, bool routine = false) =>
         db.ChannelChanges.Add(new ChannelChange { HouseId = houseId, Kind = kind, From = Start, To = End, Routine = routine, NeedsReading = routine && kind == ChannelChangeKind.Nights });
 
+    /// <summary>
+    /// Takes an open house off the platforms: every night is closed there. The link stays until they know. It needs the
+    /// house's calendar, and saves.
+    /// </summary>
+    public static async Task StopSellingAsync(this RealEstateDbContext db, Guid houseId, CancellationToken ct)
+    {
+        if (await db.Channels.FirstOrDefaultAsync(c => c.HouseId == houseId, ct) is not { State: ChannelLinkState.Open } link)
+        {
+            return;
+        }
+        await db.ChannelChanges.Where(c => c.HouseId == houseId).ExecuteDeleteAsync(ct);
+        link.State = ChannelLinkState.Closed;
+        link.LiveAt = null;
+        (link.DetailsChanged, link.Attempts, link.RetryAt, link.SendError) = (false, 0, null, null);
+        if (link.RatePlanId is not null)
+        {
+            db.QueueAll(houseId, ChannelChangeKind.Nights);
+        }
+        await db.SaveChangesAsync(ct);
+    }
+
     private static async Task Queue(
         this RealEstateDbContext db, Guid houseId, ChannelChangeKind kind, DateOnly from, DateOnly to, CancellationToken ct)
     {

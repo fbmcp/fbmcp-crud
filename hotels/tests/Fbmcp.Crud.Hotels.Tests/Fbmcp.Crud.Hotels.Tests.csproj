@@ -21,6 +21,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="$(FbmcpARoot)/tests/Shared/TestCaller.cs" LinkBase="Shared" />
+    <Compile Include="$(FbmcpARoot)/tests/Shared/TestDatabase.cs" Link="TestDatabase.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <Using Include="Xunit" />
   </ItemGroup>
 

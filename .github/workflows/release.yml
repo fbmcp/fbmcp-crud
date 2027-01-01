@@ -7,8 +7,8 @@
 #   2. ci       ci.yml builds and tests everything, and uploads the packages as dist-* artifacts;
 #   3. publish  writes fbmcp-crud-X.Y.Z-SHA256SUMS.txt and creates the GitHub release with every package.
 #
-# Package names: <component>-X.Y.Z-<platform>.tar.gz, where <component> is fbmcp-crud-real-estate or
-# fbmcp-crud-monitoring and <platform> is linux-x64 or linux-arm64.
+# Package names: <component>-X.Y.Z-<platform>.tar.gz, where <component> is fbmcp-crud-real-estate,
+# fbmcp-crud-monitoring or fbmcp-messages and <platform> is linux-x64 or linux-arm64.
 name: release
 
 on:
@@ -29,7 +29,7 @@ jobs:
     outputs:
       version: ${{ steps.check.outputs.version }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - id: check
         name: Check the tag matches the project version
         run: |
@@ -46,7 +46,8 @@ jobs:
     uses: ./.github/workflows/ci.yml
     with:
       version: ${{ needs.version.outputs.version }}
-    secrets: inherit
+    secrets:
+      FBMCP_REPOS_TOKEN: ${{ secrets.FBMCP_REPOS_TOKEN }}
 
   publish:
     needs: [version, ci]
@@ -58,7 +59,7 @@ jobs:
       VERSION: ${{ needs.version.outputs.version }}
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/download-artifact@v6
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
           pattern: dist-*
           path: dist

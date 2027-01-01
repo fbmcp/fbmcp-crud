@@ -1,10 +1,12 @@
 // Copyright (c) 2026 Ioannis Brant-Ioannidis
 // SPDX-License-Identifier: MIT
 
+using Fbmcp.Crud.Core;
+
 namespace Fbmcp.Crud.Hotels.Data;
 
 /// <summary>A hotel property with its room inventory, currency and operating season.</summary>
-public sealed class HotelProperty
+public sealed class HotelProperty : IOwned
 {
     public Guid Id { get; set; }
     public string OwnerId { get; set; } = "";

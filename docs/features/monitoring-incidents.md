@@ -11,13 +11,15 @@ Tables (snake_case):
 - `incident_evidence`: Attached monitoring context (`Kind`: `attention_signal`, `terminal`, `rule`, `ml_anomaly`, `record`, `run`, `workflow`, plus `WorkflowId`, `Entity`, `RuleId`, `RecordId`, `TimeFrom`, `TimeTo`, `Summary`, `DeepLinkQuery`). Cascades on incident delete.
 - `incident_timeline`: Chronological activity log (`Kind`: `comment`, `status_change`, `assignment`, `evidence_added`, `bridge_sync`, plus `AuthorUserId`, `AuthorName`, `Source`, `Body`, `ExternalCommentId`, `CreatedAt`). Cascades on incident delete.
 
-## Authorization Policies
+## Permissions
 
-| Policy | Endpoints |
+Every role has `operations.read`. Operators and admins have `operations.manage`. Only admins have `alerting.manage`. The list is `Calls.ByOperation`.
+
+| Permission | Endpoints |
 | --- | --- |
-| `AuthPolicies.Viewer` | `GET /incidents/config`, `GET /incidents/summary`, `GET /incidents`, `GET /incidents/{id}` |
-| `AuthPolicies.Operator` | `POST /incidents`, `PATCH /incidents/{id}`, `POST /incidents/{id}/comments`, `POST /incidents/{id}/evidence`, `DELETE /incidents/{id}/evidence/{evidenceId}`, `POST /incidents/{id}/sync` |
-| `AuthPolicies.Admin` | `PUT /incidents/config`, `DELETE /incidents/{id}` |
+| `operations.read` | `GET /incidents/config`, `GET /incidents/summary`, `GET /incidents`, `GET /incidents/{id}` |
+| `operations.manage` | `POST /incidents`, `PATCH /incidents/{id}`, `POST /incidents/{id}/comments`, `POST /incidents/{id}/evidence`, `DELETE /incidents/{id}/evidence/{evidenceId}`, `POST /incidents/{id}/sync` |
+| `alerting.manage` | `PUT /incidents/config`, `DELETE /incidents/{id}` |
 
 ## Endpoints (`/api/v1/incidents`)
 
@@ -44,6 +46,7 @@ Tables (snake_case):
   - Checks optimistic concurrency (`incident.Version == body.Version`); returns `409 Conflict` on mismatch.
   - Updates `Title`, `Description`, `Severity`, `Tags`, `Status`, `AssigneeUserId`/`AssigneeName`.
   - Records `AcknowledgedAt` on first transition to `Acknowledged`, `ResolvedAt` on first transition to `Resolved`/`Closed`, appends `status_change` and/or `assignment` timeline entries, increments `Version`, and enqueues an outbox `Transition` (if status changed) or `Update` when `ExternalLink` exists.
+- `/internal/v1/incidents`: the same create, read, update and comment calls for `fbmcp-c`'s alerts, by its certificate. No user is behind them; the incidents are from "Alert rules". It is not in the OpenAPI document.
 - `DELETE /incidents/{id:guid}` (`deleteIncident`) — Deletes an incident and its dependent rows (`204 No Content`).
 
 ### Comments, Evidence, and Manual Sync

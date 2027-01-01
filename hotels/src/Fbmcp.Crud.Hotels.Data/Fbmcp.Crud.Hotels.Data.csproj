@@ -8,4 +8,8 @@
     <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="$(AspNetPatch)" PrivateAssets="all" />
   </ItemGroup>
 
+  <ItemGroup>
+    <ProjectReference Include="../../../shared/Fbmcp.Crud.Core/Fbmcp.Crud.Core.csproj" />
+  </ItemGroup>
+
 </Project>

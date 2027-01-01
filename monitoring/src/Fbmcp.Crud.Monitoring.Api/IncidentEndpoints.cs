@@ -3,6 +3,8 @@
 
 using System.Security.Claims;
 using Fbmcp.Auth;
+using Fbmcp.Auth.Database;
+using Fbmcp.Crud.Core;
 using Fbmcp.Crud.Hosting;
 using Fbmcp.Crud.Monitoring.Api.Bridges;
 using Fbmcp.Crud.Monitoring.Data;
@@ -18,19 +20,36 @@ internal static class IncidentEndpoints
         RouteGroupBuilder g = api.MapGroup("/incidents").WithTags("Incidents");
 
         g.MapGet("/config", GetConfig).WithName("getIncidentConfig").WithTags("Config");
-        g.MapPut("/config", UpdateConfig).WithName("updateIncidentConfig").WithTags("Config").RequireAuthorization(AuthPolicies.Admin);
+        g.MapPut("/config", UpdateConfig).WithName("updateIncidentConfig").WithTags("Config");
 
         g.MapGet("/summary", GetSummary).WithName("getIncidentSummary");
         g.MapGet("", List).WithName("listIncidents");
-        g.MapPost("", Create).WithName("createIncident").RequireAuthorization(AuthPolicies.Operator);
+        g.MapPost("", Create).WithName("createIncident");
         g.MapGet("/{id:guid}", Get).WithName("getIncident");
-        g.MapPatch("/{id:guid}", Update).WithName("updateIncident").RequireAuthorization(AuthPolicies.Operator);
-        g.MapDelete("/{id:guid}", Delete).WithName("deleteIncident").RequireAuthorization(AuthPolicies.Admin);
+        g.MapPatch("/{id:guid}", Update).WithName("updateIncident");
+        g.MapDelete("/{id:guid}", Delete).WithName("deleteIncident");
 
-        g.MapPost("/{id:guid}/comments", AddComment).WithName("addIncidentComment").RequireAuthorization(AuthPolicies.Operator);
-        g.MapPost("/{id:guid}/evidence", AddEvidence).WithName("addIncidentEvidence").RequireAuthorization(AuthPolicies.Operator);
-        g.MapDelete("/{id:guid}/evidence/{evidenceId:guid}", DeleteEvidence).WithName("deleteIncidentEvidence").RequireAuthorization(AuthPolicies.Operator);
-        g.MapPost("/{id:guid}/sync", SyncNow).WithName("syncIncident").RequireAuthorization(AuthPolicies.Operator);
+        g.MapPost("/{id:guid}/comments", AddComment).WithName("addIncidentComment");
+        g.MapPost("/{id:guid}/evidence", AddEvidence).WithName("addIncidentEvidence");
+        g.MapDelete("/{id:guid}/evidence/{evidenceId:guid}", DeleteEvidence).WithName("deleteIncidentEvidence");
+        g.MapPost("/{id:guid}/sync", SyncNow).WithName("syncIncident");
+    }
+
+    /// <summary>Where fbmcp-c opens and resolves the incidents of its alerts.</summary>
+    public const string Alerts = "/internal/v1/incidents";
+
+    /// <summary>Who those incidents are from.</summary>
+    private static readonly ClaimsPrincipal AlertRules = new(new ClaimsIdentity(
+        [new Claim(AuthClaims.Subject, "alert-rules"), new Claim(AuthClaims.UserName, "Alert rules")], "service"));
+
+    /// <summary>The same calls for fbmcp-c itself. No user is behind them.</summary>
+    public static void MapAlerts(WebApplication app)
+    {
+        RouteGroupBuilder g = app.MapGroup(Alerts).AllowAnonymous().WorksAcrossUsers().ExcludeFromDescription();
+        g.MapPost("", (IncidentCreateInput body, MonitoringDbContext db, BridgeSyncService sync, TimeProvider time, CancellationToken ct) => Create(body, AlertRules, db, sync, time, ct));
+        g.MapGet("/{id:guid}", Get);
+        g.MapPatch("/{id:guid}", (Guid id, IncidentUpdateInput body, MonitoringDbContext db, BridgeSyncService sync, TimeProvider time, CancellationToken ct) => Update(id, body, AlertRules, db, sync, time, ct));
+        g.MapPost("/{id:guid}/comments", (Guid id, IncidentCommentInput body, MonitoringDbContext db, BridgeSyncService sync, TimeProvider time, CancellationToken ct) => AddComment(id, body, AlertRules, db, sync, time, ct));
     }
 
     private static async Task<IncidentSetting?> ResolveSettingAsync(MonitoringDbContext db, string? workspace, CancellationToken ct)

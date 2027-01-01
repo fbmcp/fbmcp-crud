@@ -4,6 +4,7 @@
 using System.Net;
 using System.Text;
 using System.Text.Json.Nodes;
+using Fbmcp.Crud.RealEstate.Api.Reviews;
 
 namespace Fbmcp.Crud.RealEstate.Tests;
 
@@ -22,11 +23,15 @@ internal sealed class StandInModel : HttpMessageHandler
     /// <summary>Answers instead, when it returns something.</summary>
     public Func<string, HttpResponseMessage?>? Fail { get; set; }
 
+    /// <summary>The key that came with the last request.</summary>
+    public string? Key { get; private set; }
+
     /// <summary>Runs while the model thinks.</summary>
     public Func<string, Task>? During { get; set; }
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
+        Key = request.Headers.Authorization?.Parameter;
         JsonNode body = JsonNode.Parse(await request.Content!.ReadAsStringAsync(cancellationToken))!;
         string text = body["messages"]![1]!["content"]!.GetValue<string>()["<review>\n".Length..^"\n</review>".Length];
         JsonNode fields = body["response_format"]!["json_schema"]!["schema"]!["properties"]!;
@@ -65,4 +70,11 @@ internal sealed class StandInModel : HttpMessageHandler
         var all = new JsonObject { ["choices"] = new JsonArray(new JsonObject { ["message"] = new JsonObject { ["content"] = answer.ToJsonString() } }) };
         return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(all.ToJsonString(), Encoding.UTF8, "application/json") };
     }
+}
+
+internal static class ReviewWorkSteps
+{
+    /// <summary>One step of a server that sorts, or else of one that answers. False: neither has anything to do.</summary>
+    public static async Task<bool> AnyAsync(this ReviewWork work, string sort = "http://sort.test", string reply = "http://reply.test") =>
+        await work.NextAsync(new ModelServer(new Uri(sort), true), CancellationToken.None) || await work.NextAsync(new ModelServer(new Uri(reply), false), CancellationToken.None);
 }

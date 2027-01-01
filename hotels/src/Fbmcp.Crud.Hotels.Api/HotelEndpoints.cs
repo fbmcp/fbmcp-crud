@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System.Security.Claims;
+using Fbmcp.Crud.Core;
 using Fbmcp.Crud.Hosting;
 using Fbmcp.Crud.Hotels.Data;
 using Microsoft.EntityFrameworkCore;
@@ -67,27 +68,25 @@ internal static class HotelEndpoints
     public static void MapHotelEndpoints(this RouteGroupBuilder api)
     {
         RouteGroupBuilder props = api.MapGroup("/properties").WithTags("Properties");
-        props.MapGet("", ListProperties);
-        props.MapPost("", CreateProperty);
-        props.MapPut("/{id:guid}", UpdateProperty);
-        props.MapDelete("/{id:guid}", DeleteProperty);
+        props.MapGet("", ListProperties).WithName("listProperties");
+        props.MapPost("", CreateProperty).WithName("createProperty");
+        props.MapPut("/{id:guid}", UpdateProperty).WithName("updateProperty");
+        props.MapDelete("/{id:guid}", DeleteProperty).WithName("deleteProperty");
 
         RouteGroupBuilder budgets = api.MapGroup("/properties/{propertyId:guid}/budgets").WithTags("Budgets");
-        budgets.MapGet("", ListBudgets);
-        budgets.MapPost("", UpsertBudget);
-        budgets.MapDelete("/{budgetId:guid}", DeleteBudget);
+        budgets.MapGet("", ListBudgets).WithName("listBudgets");
+        budgets.MapPost("", UpsertBudget).WithName("upsertBudget");
+        budgets.MapDelete("/{budgetId:guid}", DeleteBudget).WithName("deleteBudget");
 
         RouteGroupBuilder events = api.MapGroup("/properties/{propertyId:guid}/events").WithTags("Events");
-        events.MapGet("", ListEvents);
-        events.MapPost("", CreateEvent);
-        events.MapDelete("/{eventId:guid}", DeleteEvent);
+        events.MapGet("", ListEvents).WithName("listEvents");
+        events.MapPost("", CreateEvent).WithName("createEvent");
+        events.MapDelete("/{eventId:guid}", DeleteEvent).WithName("deleteEvent");
     }
 
     private static async Task<IResult> ListProperties(ClaimsPrincipal user, HotelsDbContext db, CancellationToken ct)
     {
-        string owner = user.OwnerId();
-        List<PropertyDto> list = await db.Properties.AsNoTracking()
-            .Where(p => p.OwnerId == owner)
+        List<PropertyDto> list = await db.Properties.OwnedBy(user.Caller().Id).AsNoTracking()
             .OrderBy(p => p.Code)
             .Select(p => new PropertyDto(p.Id, p.Code, p.Name, p.TotalRooms, p.Currency, p.SeasonStart, p.SeasonEnd, p.CreatedAt))
             .ToListAsync(ct);
@@ -99,15 +98,14 @@ internal static class HotelEndpoints
     {
         if (string.IsNullOrWhiteSpace(req.Code) || string.IsNullOrWhiteSpace(req.Name) || req.TotalRooms < 0)
             return Results.ValidationProblem(new Dictionary<string, string[]> { ["property"] = ["code, name and non-negative totalRooms are required"] });
-        string owner = user.OwnerId();
         string code = req.Code.Trim();
-        if (await db.Properties.AnyAsync(p => p.OwnerId == owner && p.Code == code, ct))
+        if (await db.Properties.OwnedBy(user.Caller().Id).AnyAsync(p => p.Code == code, ct))
             return Results.Conflict(new { detail = $"Property '{code}' already exists." });
 
         var p = new HotelProperty
         {
             Id = Guid.CreateVersion7(),
-            OwnerId = owner,
+            OwnerId = user.Caller().Id,
             Code = code,
             Name = req.Name.Trim(),
             TotalRooms = req.TotalRooms,
@@ -125,8 +123,7 @@ internal static class HotelEndpoints
     private static async Task<IResult> UpdateProperty(
         Guid id, PropertyRequest req, ClaimsPrincipal user, HotelsDbContext db, CancellationToken ct)
     {
-        string owner = user.OwnerId();
-        HotelProperty? p = await db.Properties.FirstOrDefaultAsync(x => x.Id == id && x.OwnerId == owner, ct);
+        HotelProperty? p = await db.Properties.OwnedBy(user.Caller().Id).FirstOrDefaultAsync(x => x.Id == id, ct);
         if (p is null) return Results.NotFound();
         if (string.IsNullOrWhiteSpace(req.Code) || string.IsNullOrWhiteSpace(req.Name) || req.TotalRooms < 0)
             return Results.ValidationProblem(new Dictionary<string, string[]> { ["property"] = ["code, name and non-negative totalRooms are required"] });
@@ -143,8 +140,7 @@ internal static class HotelEndpoints
 
     private static async Task<IResult> DeleteProperty(Guid id, ClaimsPrincipal user, HotelsDbContext db, CancellationToken ct)
     {
-        string owner = user.OwnerId();
-        HotelProperty? p = await db.Properties.FirstOrDefaultAsync(x => x.Id == id && x.OwnerId == owner, ct);
+        HotelProperty? p = await db.Properties.OwnedBy(user.Caller().Id).FirstOrDefaultAsync(x => x.Id == id, ct);
         if (p is null) return Results.NotFound();
         db.Properties.Remove(p);
         await db.SaveChangesAsync(ct);
@@ -153,8 +149,7 @@ internal static class HotelEndpoints
 
     private static async Task<IResult> ListBudgets(Guid propertyId, ClaimsPrincipal user, HotelsDbContext db, CancellationToken ct)
     {
-        string owner = user.OwnerId();
-        if (!await db.Properties.AnyAsync(p => p.Id == propertyId && p.OwnerId == owner, ct))
+        if (!await db.Properties.OwnedBy(user.Caller().Id).AnyAsync(p => p.Id == propertyId, ct))
             return Results.NotFound();
         List<BudgetDto> list = await db.Budgets.AsNoTracking()
             .Where(b => b.PropertyId == propertyId)
@@ -167,8 +162,7 @@ internal static class HotelEndpoints
     private static async Task<IResult> UpsertBudget(
         Guid propertyId, BudgetRequest req, ClaimsPrincipal user, HotelsDbContext db, TimeProvider clock, CancellationToken ct)
     {
-        string owner = user.OwnerId();
-        if (!await db.Properties.AnyAsync(p => p.Id == propertyId && p.OwnerId == owner, ct))
+        if (!await db.Properties.OwnedBy(user.Caller().Id).AnyAsync(p => p.Id == propertyId, ct))
             return Results.NotFound();
         string month = req.Month.Trim();
         if (month.Length != 7 || month[4] != '-')
@@ -197,9 +191,8 @@ internal static class HotelEndpoints
 
     private static async Task<IResult> DeleteBudget(Guid propertyId, Guid budgetId, ClaimsPrincipal user, HotelsDbContext db, CancellationToken ct)
     {
-        string owner = user.OwnerId();
-        HotelBudget? b = await db.Budgets.Include(x => x.Property)
-            .FirstOrDefaultAsync(x => x.Id == budgetId && x.PropertyId == propertyId && x.Property.OwnerId == owner, ct);
+        IQueryable<HotelProperty> mine = db.Properties.OwnedBy(user.Caller().Id);
+        HotelBudget? b = await db.Budgets.FirstOrDefaultAsync(x => x.Id == budgetId && x.PropertyId == propertyId && mine.Any(p => p.Id == propertyId), ct);
         if (b is null) return Results.NotFound();
         db.Budgets.Remove(b);
         await db.SaveChangesAsync(ct);
@@ -208,8 +201,7 @@ internal static class HotelEndpoints
 
     private static async Task<IResult> ListEvents(Guid propertyId, ClaimsPrincipal user, HotelsDbContext db, CancellationToken ct)
     {
-        string owner = user.OwnerId();
-        if (!await db.Properties.AnyAsync(p => p.Id == propertyId && p.OwnerId == owner, ct))
+        if (!await db.Properties.OwnedBy(user.Caller().Id).AnyAsync(p => p.Id == propertyId, ct))
             return Results.NotFound();
         List<CalendarEventDto> list = await db.Events.AsNoTracking()
             .Where(e => e.PropertyId == propertyId)
@@ -222,8 +214,7 @@ internal static class HotelEndpoints
     private static async Task<IResult> CreateEvent(
         Guid propertyId, CalendarEventRequest req, ClaimsPrincipal user, HotelsDbContext db, TimeProvider clock, CancellationToken ct)
     {
-        string owner = user.OwnerId();
-        if (!await db.Properties.AnyAsync(p => p.Id == propertyId && p.OwnerId == owner, ct))
+        if (!await db.Properties.OwnedBy(user.Caller().Id).AnyAsync(p => p.Id == propertyId, ct))
             return Results.NotFound();
         if (string.IsNullOrWhiteSpace(req.Title) || req.EndDate < req.StartDate)
             return Results.ValidationProblem(new Dictionary<string, string[]> { ["event"] = ["title is required and endDate must be >= startDate"] });
@@ -248,9 +239,8 @@ internal static class HotelEndpoints
 
     private static async Task<IResult> DeleteEvent(Guid propertyId, Guid eventId, ClaimsPrincipal user, HotelsDbContext db, CancellationToken ct)
     {
-        string owner = user.OwnerId();
-        HotelCalendarEvent? ev = await db.Events.Include(x => x.Property)
-            .FirstOrDefaultAsync(x => x.Id == eventId && x.PropertyId == propertyId && x.Property.OwnerId == owner, ct);
+        IQueryable<HotelProperty> mine = db.Properties.OwnedBy(user.Caller().Id);
+        HotelCalendarEvent? ev = await db.Events.FirstOrDefaultAsync(x => x.Id == eventId && x.PropertyId == propertyId && mine.Any(p => p.Id == propertyId), ct);
         if (ev is null) return Results.NotFound();
         db.Events.Remove(ev);
         await db.SaveChangesAsync(ct);

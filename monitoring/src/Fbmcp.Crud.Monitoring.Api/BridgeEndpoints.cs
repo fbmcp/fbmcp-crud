@@ -1,7 +1,9 @@
 // Copyright (c) 2026 Ioannis Brant-Ioannidis
 // SPDX-License-Identifier: MIT
 
+using Fbmcp.Auth.Database;
 using Fbmcp.Auth;
+using Fbmcp.Crud.Core;
 using Fbmcp.Crud.Hosting;
 using Fbmcp.Crud.Monitoring.Api.Bridges;
 using Fbmcp.Crud.Monitoring.Data;
@@ -15,8 +17,7 @@ internal static class BridgeEndpoints
     public static void Map(RouteGroupBuilder api, WebApplication app)
     {
         RouteGroupBuilder g = api.MapGroup("/incidents/bridges")
-            .WithTags("Bridges")
-            .RequireAuthorization(AuthPolicies.Admin);
+            .WithTags("Bridges");
 
         g.MapGet("", List).WithName("listBridges");
         g.MapPost("", Create).WithName("createBridge");
@@ -27,22 +28,25 @@ internal static class BridgeEndpoints
         // Inbound webhooks from external systems (Jira, ServiceNow, PagerDuty, custom) are signed via HMAC secret.
         app.MapPost("/api/v1/incidents/bridges/{bridgeId:guid}/webhook", IngestWebhook)
             .AllowAnonymous()
+            .WorksAcrossUsers()
             .ExcludeFromDescription();
     }
 
+    /// <summary>Where Jira and others reach the webhooks. Requests come through the gateway, so they do not know it.</summary>
+    private static string? PublicUrl(IConfiguration config) => config["Incidents:PublicUrl"] is { Length: > 0 } url ? url : null;
+
     private static async Task<Ok<List<BridgeConnectionDto>>> List(
-        HttpRequest req,
+        IConfiguration config,
         MonitoringDbContext db,
         CancellationToken ct)
     {
-        string baseUrl = $"{req.Scheme}://{req.Host}";
         List<BridgeConnection> rows = await db.Bridges.AsNoTracking().OrderBy(b => b.Name).ToListAsync(ct).ConfigureAwait(false);
-        return TypedResults.Ok(rows.Select(b => b.ToDto(baseUrl)).ToList());
+        return TypedResults.Ok(rows.Select(b => b.ToDto(PublicUrl(config))).ToList());
     }
 
     private static async Task<Results<Created<BridgeConnectionDto>, ValidationProblem>> Create(
         BridgeConnectionInput body,
-        HttpRequest req,
+        IConfiguration config,
         MonitoringDbContext db,
         SecretProtector protector,
         TimeProvider time,
@@ -62,14 +66,13 @@ internal static class BridgeEndpoints
         Apply(entity, body, protector, now);
         db.Bridges.Add(entity);
         await db.SaveChangesAsync(ct).ConfigureAwait(false);
-        string baseUrl = $"{req.Scheme}://{req.Host}";
-        return TypedResults.Created($"/api/v1/incidents/bridges/{entity.Id:D}", entity.ToDto(baseUrl));
+        return TypedResults.Created($"/api/v1/incidents/bridges/{entity.Id:D}", entity.ToDto(PublicUrl(config)));
     }
 
     private static async Task<Results<Ok<BridgeConnectionDto>, NotFound, ValidationProblem>> Update(
         Guid bridgeId,
         BridgeConnectionInput body,
-        HttpRequest req,
+        IConfiguration config,
         MonitoringDbContext db,
         SecretProtector protector,
         TimeProvider time,
@@ -87,8 +90,7 @@ internal static class BridgeEndpoints
         }
         Apply(entity, body, protector, time.GetUtcNow());
         await db.SaveChangesAsync(ct).ConfigureAwait(false);
-        string baseUrl = $"{req.Scheme}://{req.Host}";
-        return TypedResults.Ok(entity.ToDto(baseUrl));
+        return TypedResults.Ok(entity.ToDto(PublicUrl(config)));
     }
 
     private static async Task<Results<NoContent, NotFound>> Delete(Guid bridgeId, MonitoringDbContext db, CancellationToken ct)

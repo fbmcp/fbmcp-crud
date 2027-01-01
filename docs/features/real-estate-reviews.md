@@ -2,16 +2,20 @@
 
 `real-estate/src/Fbmcp.Crud.RealEstate.Api/Reviews/` and `Channels/ChannelReviews.cs` read the reviews that guests wrote at Airbnb and Booking.com, sort them by subject, count them, suggest replies, and post a reply after the owner approved it.
 
+The guest's name, the review, its translation, quotes and replies are encrypted in the database. Topics, scores and languages are not, because they are counted there.
+
 ## Configuration
 
 | Key | Default | Notes |
 | --- | --- | --- |
-| `Channex:Reviews` | `false` | Reads reviews. Installs Channex's `channex_messages` app for each connected house. |
-| `ReviewAi:SortUrl` | `""` | Address of an OpenAI-compatible server, without `/v1`. Empty: reviews are stored and shown, but not sorted. |
+| `Channex:Reviews` | `true` | Reads reviews. Installs Channex's `channex_messages` app for each connected house. |
+| `ReviewAi:SortUrl` | `""` | Address of an OpenAI-compatible server, without `/v1`. Several are separated by commas. Empty: reviews are stored and shown, but not sorted. |
 | `ReviewAi:SortModel` | `reviews-sort` | The model's name there. |
-| `ReviewAi:ReplyUrl` | `""` | Server that suggests replies and translates. Needs `SortUrl`. Empty: no suggestions. |
+| `ReviewAi:ReplyUrl` | `""` | Server that suggests replies and translates. Several are separated by commas. Needs `SortUrl`. Empty: no suggestions. |
 | `ReviewAi:ReplyModel` | `reviews-reply` | The model's name there. |
-| `ReviewAi:Workers` | `1` | Reviews worked on at the same time, 1 to 32. |
+| `ReviewAi:Key` | `""` | Sent to all of them as a Bearer token. Secret. |
+
+An admin can switch the models off for the whole installation (`GET`/`PUT /api/v1/ai/reviews`, [shared-hosting.md](./shared-hosting.md)). Reviews then still arrive; nobody sorts them and no reply is suggested. Replies that are already there stay.
 
 ## Data Model
 
@@ -22,13 +26,13 @@
 
 ## Reading (`ChannelReviews`)
 
-1. The newest reviews of all houses are read every 10 minutes, and at once after a `review` announcement. Once a day the reading goes back 120 days, to find changes.
+1. The newest reviews of all houses are read after a `review` announcement. Once a day the reading goes back 120 days, to find changes and reviews whose announcement was lost.
 2. All reviews of one house are read when an account of it is linked, again one hour and one day later (Channex may take a while to fetch the old ones), after an `updated_review` announcement, and every 30 days. Reading only adds and changes reviews. One that Channex no longer lists is kept, also after an account is linked or unlinked; reviews go only with their house.
 3. Calls use the allowance of the calls that can wait. Their failures and pauses are kept apart, so a failure in reviews never holds back a night, a price or a booking.
 
 ## Sorting and Counting
 
-- `ReviewWork` claims one review at a time (`FOR UPDATE SKIP LOCKED`, for 10 minutes). New reviews go first, then suggested replies, then older reviews. An answer that is no use is tried 5 times, further and further apart. While the model server is down, no try is counted.
+- `ReviewWork` claims one review at a time (`FOR UPDATE SKIP LOCKED`, for 10 minutes). Each address has a loop of its own that takes the next one when it is done, so an address named twice gets two at a time. A `SortUrl` sorts, the newest reviews first. A `ReplyUrl` suggests and translates replies. An answer that is no use is tried 5 times, further and further apart. While a server is down, its loop waits a minute, the others go on, and no try is counted.
 - The model picks subjects from a list (`ReviewTopics.Known`, and the owner's own subjects) and gives a quote for each. A subject whose quote is not in the review is dropped. At most the first 6,000 characters of a review are sent.
 - The code counts, over the last 12 months: `keeps-coming-up` from 3 complaints, `goes-well` from 3 praises that are at least 80% of all, `goes-wrong` from 1 complaint.
 - A complaint about `safety` is urgent, also when the model does not say so. It is brought up for 30 days, until the owner marks it as dealt with.

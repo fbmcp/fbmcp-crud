@@ -4,12 +4,11 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Fbmcp.Crud.Ai;
 using Fbmcp.Crud.RealEstate.Api;
-using Fbmcp.Crud.RealEstate.Api.Channels;
 using Fbmcp.Crud.RealEstate.Api.Reviews;
 using Fbmcp.Crud.RealEstate.Data;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.DependencyInjection;
 
 namespace Fbmcp.Crud.RealEstate.Tests;
 
@@ -55,7 +54,7 @@ public sealed class ReviewModelTests
             {
                 try
                 {
-                    await api.Do<ReviewWork>(async w => more = await w.NextAsync(CancellationToken.None));
+                    await api.Do<ReviewWork>(async w => more = await w.AnyAsync(sort, reply));
                 }
                 catch (ModelDownException e)
                 {

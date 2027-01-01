@@ -7,18 +7,18 @@ using Microsoft.EntityFrameworkCore;
 namespace Fbmcp.Crud.RealEstate.Api.Channels;
 
 /// <summary>
-/// Decides when the bookings are read. They are read when Channex announces one, when nights wait to open, after nights
-/// opened, and once a minute anyway. One running copy reads at a time.
+/// Decides when the bookings are read. They are read when Channex announces one, when the program starts, when nights
+/// wait to open, after nights opened, and once a day in case an announcement was lost. One running copy reads at a time.
 /// </summary>
 internal sealed partial class ChannelReader(
     RealEstateDbContext db, ChannelReceiver receiver, ChannelClaims claims, TimeProvider time, ILogger<ChannelReader> log)
 {
     private const long LockKey = 0x4348_414E_4E45_58;
 
-    private static readonly TimeSpan Poll = TimeSpan.FromMinutes(1);
+    internal static readonly TimeSpan CatchUp = TimeSpan.FromDays(1);
 
     /// <summary>The least time between two readings that only serve nights that open.</summary>
-    private static readonly TimeSpan ForOpenings = TimeSpan.FromSeconds(10);
+    internal static readonly TimeSpan ForOpenings = TimeSpan.FromSeconds(10);
 
     private static readonly TimeSpan FirstWait = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan LongestWait = TimeSpan.FromMinutes(5);
@@ -42,7 +42,7 @@ internal sealed partial class ChannelReader(
         try
         {
             int announced = await db.Channels.CountAsync(c => c.BookingsAskedAt != null, ct);
-            bool due = p.ReadAt is not { } last || now - last >= Poll || p.BookingsAskedAt is not null
+            bool due = p.ReadAt is not { } last || now - last >= CatchUp || p.BookingsAskedAt <= now
                        // One reading of everything costs no more than one of each of these houses.
                        || (announced > 0 && announced >= p.ReadPages)
                        || (now - last >= ForOpenings && (p.OpenedAt >= last || await claims.OpeningsWaitAsync(ct)));
@@ -61,7 +61,7 @@ internal sealed partial class ChannelReader(
         }
         catch (ChannexException e) when (e.NotSent)
         {
-            // The calls are stopped for everyone. The next tick looks whether they are again allowed.
+            // The calls are stopped for everyone. The next round looks whether they are again allowed.
         }
         catch (ChannexException e)
         {

@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Ioannis Brant-Ioannidis
 // SPDX-License-Identifier: MIT
 
-using Fbmcp.Crud.Hosting;
+using Fbmcp.Crud.Core;
 using Microsoft.EntityFrameworkCore;
 
 namespace Fbmcp.Crud.RealEstate.Api;

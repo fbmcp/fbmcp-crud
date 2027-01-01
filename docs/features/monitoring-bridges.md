@@ -7,6 +7,7 @@
 | Key | Default | Purpose |
 | --- | --- | --- |
 | `Incidents:PortalBaseUrl` | `""` | Base URL used to build deep links back to `daph` (`/w/{workspaceSlug}/incidents/{id}`) in outbound Jira descriptions and webhook payloads. |
+| `Incidents:PublicUrl` | `""` | Address at which Jira and other systems reach the webhooks. The settings page shows it with each bridge; empty: it shows none. |
 | `Incidents:OutboxPollSeconds` | `5` | Interval (minimum 1 second) at which `OutboxWorker` drains `sync_outbox`. |
 | `Incidents:KeysDir` | unset | Optional filesystem directory for ASP.NET Core Data Protection key persistence (`PersistKeysToFileSystem`). |
 
@@ -33,7 +34,7 @@
 - **Update/Transition**: Looks up `StatusMapJson` for the incident status, queries `GET rest/api/3/issue/{id}/transitions`, finds a matching transition by target status or transition name, and posts to `POST rest/api/3/issue/{id}/transitions`.
 - **Add comment**: `POST rest/api/3/issue/{id}/comment` with ADF body prefixed by `[{AuthorName} via Monitoring Portal] `.
 - **Fetch issue**: `GET rest/api/3/issue/{id}?fields=status,assignee` and reverse-maps remote status using `StatusMapJson`.
-- **Inbound webhook**: Verifies `X-Hub-Signature` or `X-Fbmcp-Signature` (when a secret is configured) and parses `issue.id`, `issue.key`, `issue.fields.status.name`, and `comment` (`id`, `author.displayName`, `body`).
+- **Inbound webhook**: Verifies `X-Hub-Signature` or `X-Fbmcp-Signature` with the bridge's secret (a bridge without a secret takes no webhooks) and parses `issue.id`, `issue.key`, `issue.fields.status.name`, and `comment` (`id`, `author.displayName`, `body`).
 
 ### 2. `WebhookIncidentBridge` (`BridgeProvider.Webhook`)
 - **Auth**: Signs outbound JSON POST bodies with `X-Fbmcp-Signature: sha256=<hex>` when a secret is configured.
@@ -43,7 +44,7 @@
   - `incident.updated`: `{ event, externalId, externalKey, incident }`
   - `incident.commented`: `{ event, externalId, externalKey, comment }`
 - **Fetch issue**: Returns `null` (push-only).
-- **Inbound webhook**: Verifies `X-Fbmcp-Signature` (when a secret is configured) and parses `externalId`, `externalKey`, `status` (mapped via `StatusMapJson` or direct `IncidentStatus` enum parse), `commentId`, `author`, and `comment`.
+- **Inbound webhook**: Verifies `X-Fbmcp-Signature` with the bridge's secret (a bridge without a secret takes no webhooks) and parses `externalId`, `externalKey`, `status` (mapped via `StatusMapJson` or direct `IncidentStatus` enum parse), `commentId`, `author`, and `comment`.
 
 For `BridgeProvider` values without a registered adapter in `BridgeRegistry`, `Resolve` returns `null`, `testBridge` returns `Ok = false`, and outbox items are marked `Failed`.
 
@@ -55,7 +56,7 @@ For `BridgeProvider` values without a registered adapter in `BridgeRegistry`, `R
 
 ## Endpoints
 
-### Admin Management (`/api/v1/incidents/bridges`, requires `AuthPolicies.Admin`)
+### Admin Management (`/api/v1/incidents/bridges`, requires `alerting.manage`, which only admins have)
 - `GET /incidents/bridges` (`listBridges`) — Lists bridges ordered by `Name`, including computed `webhookUrl`.
 - `POST /incidents/bridges` (`createBridge`) — Validates and creates a bridge connection.
 - `PUT /incidents/bridges/{bridgeId:guid}` (`updateBridge`) — Updates a bridge connection.

@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Ioannis Brant-Ioannidis
 // SPDX-License-Identifier: MIT
 
+using Fbmcp.Auth.Identity;
+using Fbmcp.Auth.Tests;
 using System.Net;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -80,6 +82,7 @@ public sealed class ChannelLimitTests
     private static Task<HttpResponseMessage> Announce(ChannelApi api, string body)
     {
         HttpClient channex = api.CreateClient();
+        channex.DefaultRequestHeaders.Add(TestCaller.Header, ServiceNames.Proxy);
         channex.DefaultRequestHeaders.Add(ChannelEndpoints.SecretHeader, ChannelApi.Secret);
         return channex.PostAsync("/api/v1/channel-events", new StringContent(body, Encoding.UTF8, "application/json"));
     }
@@ -298,7 +301,8 @@ public sealed class ChannelLimitTests
             string late = api.Channex.Ask(P(5), "inquiry", new JsonObject { ["booking_details"] = new JsonObject() }, api.Time.Now.AddSeconds(5));
             api.Channex.Calls.Clear();
             api.Time.Now += TimeSpan.FromSeconds(60);
-            await api.Do<RealEstateDbContext>(db => db.ChannelProgress.ExecuteUpdateAsync(u => u.SetProperty(p => p.RequestsFullAt, api.Time.Now.AddHours(1))));
+            await api.Do<RealEstateDbContext>(db => db.ChannelProgress.ExecuteUpdateAsync(u => u.SetProperty(p => p.RequestsNextAt, api.Time.Now)
+                .SetProperty(p => p.RequestsFullAt, api.Time.Now.AddHours(1))));
             await api.Do<ChannelUpkeep>(u => u.RequestsAsync(CancellationToken.None));
             Assert.Equal(3, api.Channex.Calls.Count);
             await api.Do<RealEstateDbContext>(async db => Assert.True(await db.ChannelRequests.AnyAsync(r => r.Id == late)));
@@ -311,6 +315,268 @@ public sealed class ChannelLimitTests
             await api.Round();
             Assert.Equal(259, (await Saved()).Accounts);
         });
+    }
+
+    /// <summary>What the loops that read do in one tick. Nothing is asked for that is not due.</summary>
+    private static async Task Tick(ChannelApi api)
+    {
+        await api.Do<ChannelReader>(r => r.RunAsync(CancellationToken.None));
+        await api.Do<ChannelUpkeep>(async u =>
+        {
+            await u.AccountsAsync(CancellationToken.None);
+            await u.RequestsAsync(CancellationToken.None);
+        });
+        await api.Do<ChannelReviews>(r => r.RunAsync(CancellationToken.None));
+    }
+
+    private static JsonObject Question() => new() { ["booking_details"] = new JsonObject { ["guest_name"] = "Bo" } };
+
+    [Fact]
+    public Task Without_news_Channex_is_asked_once_a_day_only()
+    {
+        var api = new ChannelApi(false, ("Reviews", "true"));
+        return On(api, async _ =>
+        {
+            await Live(api, 2);
+            api.Channex.Link("AirBNB", active: true, "Payout Amount", P(0));
+            for (int i = 0; i < 5; i++)
+            {
+                await Tick(api);
+                api.Time.Now += TimeSpan.FromMinutes(1);
+            }
+            // The reviews of an account are read again an hour after it was linked.
+            api.Time.Now += TimeSpan.FromMinutes(60);
+            await Tick(api);
+            api.Channex.Calls.Clear();
+            for (int i = 0; i < 22 * 6; i++)
+            {
+                api.Time.Now += TimeSpan.FromMinutes(10);
+                await Tick(api);
+            }
+            Assert.Empty(api.Channex.Calls);
+            // What was never announced is found then.
+            api.Channex.Sell(P(1), "lost", D(5), D(8));
+            string asked = api.Channex.Ask(P(0), "inquiry", Question(), api.Time.Now);
+            api.Time.Now += TimeSpan.FromHours(2);
+            await Tick(api);
+            Assert.Equal(0, api.Channex.Waiting);
+            Assert.Single(api.Channex.Calls, x => x == "GET booking_revisions/feed");
+            await api.Do<RealEstateDbContext>(async db => Assert.Equal(asked, (await db.ChannelRequests.SingleAsync()).Id));
+        });
+    }
+
+    [Fact]
+    public Task What_could_not_be_received_is_looked_for_again_without_an_announcement()
+    {
+        var api = new ChannelApi();
+        return On(api, async _ =>
+        {
+            await Live(api, 2);
+            await Tick(api);
+            string refused = api.Channex.Sell(P(0), "x", D(5), D(8));
+            api.Channex.Fail = call => call == $"POST booking_revisions/{refused}/ack" ? StandInChannex.Answer(HttpStatusCode.UnprocessableEntity) : null;
+            api.Time.Now += TimeSpan.FromSeconds(1);
+            await Announce(api, """{"event":"booking","property_id":"p0"}""");
+            api.Time.Now += TimeSpan.FromSeconds(1);
+            await Tick(api);
+            Assert.Equal(1, api.Channex.Waiting);
+            api.Channex.Fail = null;
+            api.Channex.Calls.Clear();
+            api.Time.Now += TimeSpan.FromMinutes(9);
+            await Tick(api);
+            Assert.Empty(api.Channex.Calls);
+            api.Time.Now += TimeSpan.FromMinutes(1);
+            await Tick(api);
+            Assert.Equal(0, api.Channex.Waiting);
+            api.Channex.Calls.Clear();
+            api.Time.Now += TimeSpan.FromMinutes(11);
+            await Tick(api);
+            Assert.Empty(api.Channex.Calls);
+        });
+    }
+
+    [Fact]
+    public Task A_request_that_reaches_the_list_after_its_announcement_is_found_and_one_that_is_over_goes_without_a_call()
+    {
+        var api = new ChannelApi();
+        return On(api, async _ =>
+        {
+            async Task<int> Waiting()
+            {
+                int n = 0;
+                await api.Do<RealEstateDbContext>(async db => n = await db.ChannelRequests.CountAsync());
+                return n;
+            }
+            await Live(api, 1);
+            api.Channex.Link("AirBNB", active: true, "Payout Amount", P(0));
+            await Tick(api);
+            api.Time.Now += TimeSpan.FromMinutes(5);
+            await Tick(api);
+            await Announce(api, """{"event":"inquiry","property_id":"p0"}""");
+            await Tick(api);
+            Assert.Equal(0, await Waiting());
+            api.Channex.Ask(P(0), "inquiry", Question(), api.Time.Now);
+            api.Time.Now += TimeSpan.FromMinutes(1);
+            await Tick(api);
+            Assert.Equal(1, await Waiting());
+
+            // The daily reading would find it over too, so that one is put off.
+            await api.Do<RealEstateDbContext>(db => db.ChannelProgress.ExecuteUpdateAsync(u => u.SetProperty(p => p.RequestsNextAt, api.Time.Now.AddDays(9))));
+            api.Time.Now += TimeSpan.FromHours(24);
+            api.Channex.Calls.Clear();
+            await api.Do<ChannelUpkeep>(u => u.RequestsAsync(CancellationToken.None));
+            Assert.Equal(0, await Waiting());
+            Assert.Empty(api.Channex.Calls);
+        });
+    }
+
+    [Fact]
+    public Task A_failed_import_is_tried_again_without_an_announcement()
+    {
+        var api = new ChannelApi();
+        return On(api, async c =>
+        {
+            Guid h = (await Live(api, 1))[0];
+            api.Channex.Link("BookingCom", active: true, null, P(0));
+            api.Channex.Fail = x => x.Contains("load_future", StringComparison.Ordinal) ? StandInChannex.Answer(HttpStatusCode.UnprocessableEntity) : null;
+            await Tick(api);
+            Assert.NotNull(Assert.Single((await Status(c, h)).Accounts).Error);
+            api.Channex.Fail = null;
+            api.Time.Now += TimeSpan.FromMinutes(5);
+            await Tick(api);
+            Assert.Null(Assert.Single((await Status(c, h)).Accounts).Error);
+            api.Channex.Calls.Clear();
+            api.Time.Now += TimeSpan.FromMinutes(6);
+            await Tick(api);
+            Assert.Empty(api.Channex.Calls);
+        });
+    }
+
+    [Fact]
+    public Task No_announcement_is_turned_away_however_many_come()
+    {
+        var api = new ChannelApi(false, ("RateLimit:ApiPerMinute", "2"));
+        return On(api, async _ =>
+        {
+            for (int i = 0; i < 10; i++)
+            {
+                Assert.Equal(HttpStatusCode.NoContent, (await Announce(api, """{"event":"booking","property_id":"p0"}""")).StatusCode);
+            }
+        });
+    }
+
+    [Fact]
+    public Task What_happened_while_the_program_did_not_run_is_read_when_it_starts()
+    {
+        var api = new ChannelApi();
+        return On(api, async _ =>
+        {
+            await Live(api, 1);
+            await Tick(api);
+            api.Channex.Sell(P(0), "x", D(5), D(8));
+            await Tick(api);
+            Assert.Equal(1, api.Channex.Waiting);
+            using ChannelWorker worker = ActivatorUtilities.CreateInstance<ChannelWorker>(api.Services);
+            await worker.StartAsync(CancellationToken.None);
+            for (int i = 0; i < 100 && api.Channex.Waiting > 0; i++)
+            {
+                await Task.Delay(200);
+            }
+            await worker.StopAsync(CancellationToken.None);
+            Assert.Equal(0, api.Channex.Waiting);
+        });
+    }
+
+    [Fact]
+    public Task Without_a_house_on_the_platforms_nothing_is_ever_due()
+    {
+        var api = new ChannelApi();
+        return On(api, async _ => Assert.Null(await Next(api)));
+    }
+
+    [Fact]
+    public Task Nothing_looks_until_the_next_job_is_due()
+    {
+        var api = new ChannelApi(false, ("Reviews", "true"));
+        return On(api, async c =>
+        {
+            Guid[] houses = await Live(api, 2);
+            await api.Do<RealEstateDbContext>(db => db.Channels.ExecuteUpdateAsync(u => u.SetProperty(x => x.NextFullAt, api.Time.Now.AddHours(5))));
+            async Task Settle()
+            {
+                for (int i = 0; i < 20 && await Next(api) <= api.Time.Now.AddSeconds(30); i++)
+                {
+                    await Tick(api);
+                    await api.Do<ChannelUpkeep>(u => u.DailyAsync(CancellationToken.None));
+                    await api.Do<ChannelMessages>(async m => await m.RunAsync(CancellationToken.None));
+                    await api.Send();
+                    api.Time.Now += TimeSpan.FromSeconds(10);
+                }
+                Assert.True(await Next(api) > api.Time.Now.AddMinutes(1), "It never rests.");
+            }
+            async Task DueNow(string what) => Assert.True(await Next(api) <= api.Time.Now, what);
+
+            await Settle();
+            DateTimeOffset? daily = null;
+            await api.Do<RealEstateDbContext>(async db => daily = await db.Channels.MinAsync(x => x.NextFullAt));
+            Assert.True(await Next(api) <= daily);
+
+            await c.Post($"/api/v1/houses/{houses[0]}/bookings", Stay(20, 22));
+            await DueNow("a booking");
+            await Settle();
+            foreach (string name in (string[])["booking", "reservation_request", "channel_changed", "review"])
+            {
+                await api.Do<RealEstateDbContext>(db => db.Channels.ExecuteUpdateAsync(u => u.SetProperty(x => x.ReviewsOn, true)));
+                Assert.Equal(HttpStatusCode.NoContent, (await Announce(api, $$"""{"event":"{{name}}","property_id":"p0"}""")).StatusCode);
+                await DueNow(name);
+                await Settle();
+            }
+
+            // A call that failed is tried again at its time, and not looked for before.
+            DateTimeOffset retry = api.Time.Now.AddMinutes(3);
+            await c.Post($"/api/v1/houses/{houses[1]}/bookings", Stay(30, 32));
+            await api.Do<RealEstateDbContext>(db => db.ChannelChanges.ExecuteUpdateAsync(u => u.SetProperty(x => x.RetryAt, retry)));
+            Assert.Equal(retry, await Next(api));
+            api.Time.Now = retry;
+            await DueNow("the retry");
+        });
+    }
+
+    [Fact]
+    public Task A_sleeping_worker_wakes_when_an_owner_saves_or_Channex_announces()
+    {
+        var api = new ChannelApi();
+        return On(api, async c =>
+        {
+            Guid house = (await Live(api, 1))[0];
+            using ChannelWorker worker = ActivatorUtilities.CreateInstance<ChannelWorker>(api.Services);
+            await worker.StartAsync(CancellationToken.None);
+            async Task Soon(Func<bool> done, string what)
+            {
+                // Much less than the longest sleep.
+                for (int i = 0; i < 75 && !done(); i++)
+                {
+                    await Task.Delay(200);
+                }
+                Assert.True(done(), what);
+            }
+            await Task.Delay(TimeSpan.FromSeconds(6));
+            api.Channex.Calls.Clear();
+            await c.Post($"/api/v1/houses/{house}/bookings", Stay(20, 22));
+            await Soon(() => api.Channex.Calls.Contains("POST availability"), "The booking was not sent.");
+            await Task.Delay(TimeSpan.FromSeconds(6));
+            api.Channex.Sell(P(0), "x", D(5), D(8));
+            await Announce(api, """{"event":"booking","property_id":"p0"}""");
+            await Soon(() => api.Channex.Waiting == 0, "The booking was not read.");
+            await worker.StopAsync(CancellationToken.None);
+        });
+    }
+
+    private static async Task<DateTimeOffset?> Next(ChannelApi api)
+    {
+        DateTimeOffset? next = null;
+        await api.Do<ChannelSchedule>(async s => next = await s.NextAsync(CancellationToken.None));
+        return next;
     }
 
     [Theory]

@@ -1,18 +1,24 @@
 // Copyright (c) 2026 Ioannis Brant-Ioannidis
 // SPDX-License-Identifier: MIT
 
+using Fbmcp.Auth.Database.Tests;
+using Fbmcp.Auth.Database;
+using Microsoft.Extensions.Configuration;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Fbmcp.Auth;
+using Fbmcp.Auth.Identity;
+using Fbmcp.Auth.Tests;
 using Fbmcp.Crud.Hosting;
+using Fbmcp.Crud.Hotels.Api;
+using Fbmcp.Crud.Hotels.Data;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
-using Npgsql;
 
 namespace Fbmcp.Crud.Hotels.Tests;
 
@@ -30,7 +36,7 @@ public sealed class TestTime : TimeProvider
 internal sealed class TestAuthApiClient() : AuthApiClient(
     new HttpClient { BaseAddress = new Uri("http://fbmcp-a.test") },
     new MemoryCache(new MemoryCacheOptions()),
-    Options.Create(new AuthOptions { ServiceUrl = new Uri("http://fbmcp-a.test"), ServiceSecret = "s", Audience = "fbmcp-crud" }))
+    Options.Create(new AuthOptions { ServiceUrl = new Uri("http://fbmcp-a.test"), Audience = "fbmcp-crud" }))
 {
     public override Task<AuthUser?> IntrospectAsync(string token, CancellationToken ct)
     {
@@ -40,7 +46,7 @@ internal sealed class TestAuthApiClient() : AuthApiClient(
             return Task.FromResult<AuthUser?>(null);
         }
         string[] roles = parts[2].Length == 0 ? [] : parts[2].Split(',');
-        return Task.FromResult<AuthUser?>(new AuthUser("user-" + parts[1], parts[1], roles));
+        return Task.FromResult<AuthUser?>(new AuthUser("user-" + parts[1], parts[1], roles) { SignedInAt = DateTimeOffset.UtcNow });
     }
 }
 
@@ -51,8 +57,7 @@ public sealed class ApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
 {
     public static readonly JsonSerializerOptions Json = Options();
 
-    private readonly string _database = "fbmcp_crud_hotels_test_" + Guid.NewGuid().ToString("N")[..12];
-    private readonly string _server = Environment.GetEnvironmentVariable("FBMCP_CRUD_TEST_POSTGRES") ?? "Host=localhost";
+    internal TestDatabase Database { get; } = new(Environment.GetEnvironmentVariable("FBMCP_CRUD_TEST_POSTGRES") ?? "Host=localhost", "fbmcp_crud_hotels_test_");
 
     public TestTime Time { get; } = new();
 
@@ -66,13 +71,15 @@ public sealed class ApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment("Testing");
-        builder.UseSetting("ConnectionStrings:Database", new NpgsqlConnectionStringBuilder(_server) { Database = _database }.ConnectionString);
-        builder.UseSetting("Database:MigrateOnStartup", "true");
+        foreach ((string name, string? value) in Database.Settings.Where(s => s.Key != "ConnectionStrings:Migrations"))
+        {
+            builder.UseSetting(name, value);
+        }
         builder.UseSetting("Auth:ServiceUrl", "http://fbmcp-a.test");
-        builder.UseSetting("Auth:ServiceSecret", "s");
         builder.UseSetting("Auth:Audience", "fbmcp-crud");
         builder.ConfigureServices(s =>
         {
+            s.AddTestCaller(ServiceNames.Gateway);
             s.RemoveAll<TimeProvider>();
             s.AddSingleton<TimeProvider>(Time);
             s.RemoveAll<AuthApiClient>();
@@ -82,21 +89,15 @@ public sealed class ApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
 
     public async Task InitializeAsync()
     {
-        await using var conn = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(_server) { Database = "postgres" }.ConnectionString);
-        await conn.OpenAsync();
-        await using var cmd = new NpgsqlCommand($"CREATE DATABASE {_database}", conn);
-        await cmd.ExecuteNonQueryAsync();
-        _ = Server; // Starts the host: migrations run.
+        await Database.CreateAsync();
+        await CrudHost.SetUpDatabaseAsync<HotelsDbContext>(new ConfigurationBuilder().AddInMemoryCollection(Database.Settings).Build(), DatabaseRules.All, o => new(o));
+        _ = Server; // Starts the host.
     }
 
     async Task IAsyncLifetime.DisposeAsync()
     {
         await DisposeAsync();
-        NpgsqlConnection.ClearAllPools();
-        await using var conn = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(_server) { Database = "postgres" }.ConnectionString);
-        await conn.OpenAsync();
-        await using var cmd = new NpgsqlCommand($"DROP DATABASE IF EXISTS {_database} WITH (FORCE)", conn);
-        await cmd.ExecuteNonQueryAsync();
+        await Database.DropAsync();
     }
 
     /// <summary>A client signed in as <paramref name="user"/> with the viewer role.</summary>

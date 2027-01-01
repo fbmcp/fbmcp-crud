@@ -3,7 +3,7 @@
 
 using System.Globalization;
 using System.Text.Json.Nodes;
-using Fbmcp.Crud.Hosting;
+using Fbmcp.Crud.Core;
 using Fbmcp.Crud.RealEstate.Data;
 
 namespace Fbmcp.Crud.RealEstate.Api.Channels;
@@ -26,7 +26,7 @@ internal static class ChannelHouse
             .That(h.MaxGuests is not null, "maxGuests", "Say how many guests fit.")
             .That(h.TimeZone is not null, "timeZone", "Give the time zone.")
             .That(h.ContactEmail is not null, "contactEmail", "Give an email the platforms can use.")
-            .That(h.ContactPhone is { Length: <= 32 }, "contactPhone", "Give a phone number of at most 32 characters.")
+            .That(h.ContactPhone?.Text is { Length: <= 32 }, "contactPhone", "Give a phone number of at most 32 characters.")
             .That(h.Address.Length is > 0 and <= 255, "address", "Give the street address, at most 255 characters.")
             .That(h.City is not null, "city", "Give the city.")
             .That(CountryCode(h.Country) is not null, "country", "Give the country by its English name or its two-letter code.");
@@ -56,8 +56,8 @@ internal static class ChannelHouse
             _ => "holiday_home",
         },
         ["timezone"] = h.TimeZone,
-        ["email"] = h.ContactEmail,
-        ["phone"] = h.ContactPhone,
+        ["email"] = h.ContactEmail?.Text,
+        ["phone"] = h.ContactPhone?.Text,
         ["address"] = h.Address,
         ["city"] = h.City,
         ["country"] = CountryCode(h.Country),

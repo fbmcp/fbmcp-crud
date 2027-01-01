@@ -13,6 +13,7 @@
 
   <ItemGroup>
     <ProjectReference Include="../Fbmcp.Crud.RealEstate.Data/Fbmcp.Crud.RealEstate.Data.csproj" />
+    <ProjectReference Include="../../../shared/Fbmcp.Crud.Ai/Fbmcp.Crud.Ai.csproj" />
     <ProjectReference Include="../../../shared/Fbmcp.Crud.Hosting/Fbmcp.Crud.Hosting.csproj" />
   </ItemGroup>
 

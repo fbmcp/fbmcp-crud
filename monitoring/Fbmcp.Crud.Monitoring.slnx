@@ -1,5 +1,6 @@
 <Solution>
   <Folder Name="/shared/">
+    <Project Path="../shared/Fbmcp.Crud.Core/Fbmcp.Crud.Core.csproj" />
     <Project Path="../shared/Fbmcp.Crud.Hosting/Fbmcp.Crud.Hosting.csproj" />
   </Folder>
   <Folder Name="/src/">

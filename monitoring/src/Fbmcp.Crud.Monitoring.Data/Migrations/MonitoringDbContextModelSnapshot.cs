@@ -118,7 +118,6 @@ namespace Fbmcp.Crud.Monitoring.Data.Migrations
             modelBuilder.Entity("Fbmcp.Crud.Monitoring.Data.ExternalIssueLink", b =>
                 {
                     b.Property<Guid>("Id")
-                        .ValueGeneratedOnAdd()
                         .HasColumnType("uuid")
                         .HasColumnName("id");
 
@@ -314,7 +313,6 @@ namespace Fbmcp.Crud.Monitoring.Data.Migrations
             modelBuilder.Entity("Fbmcp.Crud.Monitoring.Data.IncidentEvidence", b =>
                 {
                     b.Property<Guid>("Id")
-                        .ValueGeneratedOnAdd()
                         .HasColumnType("uuid")
                         .HasColumnName("id");
 
@@ -429,7 +427,6 @@ namespace Fbmcp.Crud.Monitoring.Data.Migrations
             modelBuilder.Entity("Fbmcp.Crud.Monitoring.Data.IncidentTimelineEntry", b =>
                 {
                     b.Property<Guid>("Id")
-                        .ValueGeneratedOnAdd()
                         .HasColumnType("uuid")
                         .HasColumnName("id");
 

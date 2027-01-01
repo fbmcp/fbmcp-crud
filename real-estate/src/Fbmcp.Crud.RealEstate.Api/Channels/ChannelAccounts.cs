@@ -10,8 +10,8 @@ namespace Fbmcp.Crud.RealEstate.Api.Channels;
 
 /// <summary>
 /// Reads which platform accounts sell each house. A new account already has bookings: they are asked for once, and the
-/// first account's house opens its nights only after they had time to arrive. The house whose owner is linking an
-/// account is looked at every minute; the list of all accounts is read less often the longer it is.
+/// first account's house opens its nights only after they had time to arrive. A house is looked at when Channex
+/// announces a change of its accounts, and every minute while its owner is linking one; all accounts once a day.
 /// </summary>
 internal sealed partial class ChannelAccounts(RealEstateDbContext db, ChannexClient channex, TimeProvider time, ILogger<ChannelAccounts> log)
 {
@@ -23,8 +23,8 @@ internal sealed partial class ChannelAccounts(RealEstateDbContext db, ChannexCli
 
     private static readonly TimeSpan Often = TimeSpan.FromMinutes(1);
 
-    /// <summary>The time each page of the whole list adds until it is read again.</summary>
-    private static readonly TimeSpan PerPage = TimeSpan.FromSeconds(6);
+    /// <summary>When the bookings of an account are asked for again after that failed.</summary>
+    private static readonly TimeSpan ImportAgain = TimeSpan.FromMinutes(5);
 
     private const string Import = "load_future_reservations";
 
@@ -41,12 +41,13 @@ internal sealed partial class ChannelAccounts(RealEstateDbContext db, ChannexCli
         }
         while (await db.Channels.AsNoTracking().Where(c => c.AccountsNextAt <= now).OrderBy(c => c.AccountsNextAt).FirstOrDefaultAsync(ct) is { } link)
         {
-            DateTimeOffset? next = link.AccountsUntil > now ? now + Often : null;
+            DateTimeOffset? next = null;
             if (link.PropertyId is { } property)
             {
                 try
                 {
                     await ReadHouseAsync(property, link.HouseId, ct);
+                    next = await ToImport().AnyAsync(a => a.HouseId == link.HouseId, ct) ? now + ImportAgain : null;
                 }
                 catch (ChannexException e)
                 {
@@ -54,6 +55,10 @@ internal sealed partial class ChannelAccounts(RealEstateDbContext db, ChannexCli
                     db.ChangeTracker.Clear();
                     next = now + Often;
                 }
+            }
+            if (link.AccountsUntil > now)
+            {
+                next = now + Often;
             }
             // Asked for again during the call: then it stays due.
             await db.Channels.Where(c => c.HouseId == link.HouseId && c.AccountsNextAt == link.AccountsNextAt)
@@ -64,12 +69,10 @@ internal sealed partial class ChannelAccounts(RealEstateDbContext db, ChannexCli
 
     private async Task ReadAllAsync(DateTimeOffset now, CancellationToken ct)
     {
-        int pages = 0;
         if (await db.Channels.AnyAsync(c => c.PropertyId != null, ct))
         {
             await foreach (IReadOnlyList<JsonElement> page in channex.ListAsync("channels", CallKind.OtherLater, ct))
             {
-                pages++;
                 await SaveAsync(page, now, ct);
             }
             // An account can slip to another page while the list is read, so a missing one is looked for by its house.
@@ -81,10 +84,15 @@ internal sealed partial class ChannelAccounts(RealEstateDbContext db, ChannexCli
                 await ReadHouseAsync(m.Property!, m.HouseId, ct);
             }
         }
-        TimeSpan wait = PerPage * pages;
-        DateTimeOffset next = now + (wait > Often ? wait : Often);
+        DateTimeOffset next = now.AddDays(1), again = now + ImportAgain;
+        IQueryable<ChannelAccount> toImport = ToImport();
+        await db.Channels.Where(c => c.AccountsNextAt == null && toImport.Any(a => a.HouseId == c.HouseId))
+            .ExecuteUpdateAsync(u => u.SetProperty(c => c.AccountsNextAt, again), ct);
         await db.ChannelProgress.ExecuteUpdateAsync(u => u.SetProperty(p => p.AccountsNextAt, next), ct);
     }
+
+    /// <summary>The accounts whose bookings still have to be asked for, because it failed.</summary>
+    private IQueryable<ChannelAccount> ToImport() => db.ChannelAccounts.Where(a => a.Active && !a.WrongAmount && a.ImportedAt == null);
 
     private async Task ReadHouseAsync(string property, Guid house, CancellationToken ct)
     {
@@ -110,6 +118,7 @@ internal sealed partial class ChannelAccounts(RealEstateDbContext db, ChannexCli
             .ToDictionaryAsync(a => (a.HouseId, a.ExternalId), ct);
         var toImport = new HashSet<string>(StringComparer.Ordinal);
         var linked = new HashSet<Guid>();
+        bool airbnb = false;
         foreach (JsonElement item in page)
         {
             JsonElement a = PlatformBooking.Object(item, "attributes");
@@ -128,7 +137,9 @@ internal sealed partial class ChannelAccounts(RealEstateDbContext db, ChannexCli
                 }
                 account.SeenAt = now;
                 account.Platform = Name(code);
-                account.Active = a.TryGetProperty("is_active", out JsonElement on) && on.ValueKind == JsonValueKind.True;
+                bool active = a.TryGetProperty("is_active", out JsonElement on) && on.ValueKind == JsonValueKind.True;
+                airbnb |= active != account.Active && code == "AirBNB";
+                account.Active = active;
                 account.WrongAmount = code == "AirBNB" && amount is not (null or "Payout Amount");
                 if (account is { Active: true, WrongAmount: false, ImportedAt: null })
                 {
@@ -146,6 +157,11 @@ internal sealed partial class ChannelAccounts(RealEstateDbContext db, ChannexCli
         }
         await db.SaveChangesAsync(ct);
         db.ChangeTracker.Clear();
+        if (airbnb)
+        {
+            // Guests may already be waiting there.
+            await db.RequestsChangedAsync(now, ct);
+        }
         // Also a house whose reviews were read before: this account has others.
         await db.Channels.Where(c => linked.Contains(c.HouseId)).ExecuteUpdateAsync(u => u.SetProperty(c => c.ReviewsNextAt, (DateTimeOffset?)null), ct);
 

@@ -19,10 +19,11 @@ public sealed record ChannexOptions
     /// <summary>Secret.</summary>
     public string? ApiKey { get; init; }
 
-    /// <summary>Secret. The value Channex sends in <c>X-Channex-Webhook-Secret</c>. Without it bookings are asked for once a minute.</summary>
+    /// <summary>Secret. The value Channex sends in <c>X-Channex-Webhook-Secret</c>. Without it nothing is
+    /// announced: news comes only at the start, when an owner asks for it, before nights open, and once a day.</summary>
     public string? WebhookSecret { get; init; }
 
-    /// <summary>What Channex allows one key: calls about bookings and guests' requests, and all other calls.</summary>
+    /// <summary>What Channex allows one key: calls about bookings and guests' requests, as many again about messages, and all other calls.</summary>
     public int BookingCallsPerMinute { get; init; } = 100;
 
     public int BookingCallsPerHour { get; init; } = 3600;
@@ -30,7 +31,10 @@ public sealed record ChannexOptions
     public int CallsPerDay { get; init; } = 216_000;
 
     /// <summary>Reads guests' reviews. It switches them on at Channex for every linked house, which may cost money there.</summary>
-    public bool Reviews { get; init; }
+    public bool Reviews { get; init; } = true;
+
+    /// <summary>Passes guests' messages on to fbmcp-messages. It uses the same app at Channex as the reviews, so it may cost money too.</summary>
+    public bool Messages { get; init; } = true;
 
     public bool Enabled => !string.IsNullOrWhiteSpace(ApiKey);
 
@@ -38,7 +42,13 @@ public sealed record ChannexOptions
     {
         IConfigurationSection s = config.GetSection("Channex");
         string? url = s["BaseUrl"];
-        var o = new ChannexOptions { ApiKey = s["ApiKey"]?.Trim(), WebhookSecret = s["WebhookSecret"]?.Trim(), Reviews = s.GetValue("Reviews", false) };
+        var o = new ChannexOptions
+        {
+            ApiKey = s["ApiKey"]?.Trim(),
+            WebhookSecret = s["WebhookSecret"]?.Trim(),
+            Reviews = s.GetValue("Reviews", true),
+            Messages = s.GetValue("Messages", true),
+        };
         o = o with
         {
             BookingCallsPerMinute = Limit(s, nameof(BookingCallsPerMinute), o.BookingCallsPerMinute),
@@ -178,6 +188,50 @@ internal sealed class ChannexClient(HttpClient http, ChannelCalls calls)
         }
     }
 
+    /// <summary>Disconnects a platform's account for good. An active one is refused, so it is switched off first.</summary>
+    public async Task RemoveAccountAsync(string account, CancellationToken ct)
+    {
+        try
+        {
+            await SendAsync(HttpMethod.Post, $"channels/{Uri.EscapeDataString(account)}/deactivate", null, CallKind.OtherLater, ct);
+        }
+        catch (ChannexException e) when (e is { Down: false, NotSent: false, Status: not HttpStatusCode.TooManyRequests })
+        {
+            // It is off already, or gone. Removing it says which.
+        }
+        await RemoveAsync($"channels/{Uri.EscapeDataString(account)}", ct);
+    }
+
+    /// <summary>Removes a property for good, with everything Channex keeps about it, also when a platform is still connected.</summary>
+    public Task RemovePropertyAsync(string property, CancellationToken ct) => RemoveAsync($"properties/{Uri.EscapeDataString(property)}?force=true", ct);
+
+    public Task RemoveGroupAsync(string group, CancellationToken ct) => RemoveAsync($"groups/{Uri.EscapeDataString(group)}", ct);
+
+    private async Task RemoveAsync(string url, CancellationToken ct)
+    {
+        try
+        {
+            await SendAsync(HttpMethod.Delete, url, null, CallKind.OtherLater, ct);
+        }
+        catch (ChannexException e) when (e.Status == HttpStatusCode.NotFound)
+        {
+            // It is not there, which is what was asked for.
+        }
+    }
+
+    public async Task<bool> HasPropertyAsync(string property, CancellationToken ct)
+    {
+        try
+        {
+            await SendAsync(HttpMethod.Get, $"properties/{Uri.EscapeDataString(property)}", null, CallKind.Other, ct);
+            return true;
+        }
+        catch (ChannexException e) when (e.Status == HttpStatusCode.NotFound)
+        {
+            return false;
+        }
+    }
+
     /// <summary>A list, page by page to its end. Whoever stops earlier has not read it all. Each page waits for its turn.</summary>
     public async IAsyncEnumerable<IReadOnlyList<JsonElement>> ListAsync(string url, CallKind kind, [EnumeratorCancellation] CancellationToken ct)
     {
@@ -227,8 +281,8 @@ internal sealed class ChannexClient(HttpClient http, ChannelCalls calls)
         return at.ValueKind == JsonValueKind.String ? at.GetString() : null;
     }
 
-    /// <summary>Switches Channex's reviews on for a property. It may cost money there.</summary>
-    public async Task SwitchReviewsOnAsync(string property, CancellationToken ct)
+    /// <summary>Switches on Channex's app for a property's guests: their reviews and messages. It may cost money there.</summary>
+    public async Task SwitchGuestsOnAsync(string property, CancellationToken ct)
     {
         await calls.WaitAsync(CallKind.Reviews, ct);
         try
@@ -248,6 +302,51 @@ internal sealed class ChannexClient(HttpClient http, ChannelCalls calls)
     public Task ReplyAsync(string review, string text, CancellationToken ct) =>
         SendAsync(HttpMethod.Post, $"reviews/{Uri.EscapeDataString(review)}/reply", new JsonObject { ["reply"] = new JsonObject { ["reply"] = text } }, CallKind.Reply, ct);
 
+    public Task<JsonElement> ThreadAsync(string thread, CancellationToken ct) =>
+        SendAsync(HttpMethod.Get, $"message_threads/{Uri.EscapeDataString(thread)}", null, CallKind.Messages, ct);
+
+    /// <summary>A page of what was said in a conversation, the newest first.</summary>
+    public async Task<IReadOnlyList<JsonElement>> MessagesAsync(string thread, int page, CancellationToken ct)
+    {
+        string url = string.Create(CultureInfo.InvariantCulture,
+            $"message_threads/{Uri.EscapeDataString(thread)}/messages?order[inserted_at]=desc&pagination[limit]={FeedPage}&pagination[page]={page}");
+        JsonElement answer = await SendAsync(HttpMethod.Get, url, null, CallKind.Messages, ct);
+        return answer.TryGetProperty("data", out JsonElement data) && data.ValueKind == JsonValueKind.Array
+            ? [.. data.EnumerateArray()]
+            : throw new ChannexException("Channex's list of messages could not be read.");
+    }
+
+    /// <summary>Sends the owner's answer to the guest. Returns the id it got, when Channex tells it.</summary>
+    public async Task<string?> WriteAsync(string thread, string text, CancellationToken ct)
+    {
+        JsonElement answer = await SendAsync(HttpMethod.Post, $"message_threads/{Uri.EscapeDataString(thread)}/messages",
+            new JsonObject { ["message"] = new JsonObject { ["message"] = text } }, CallKind.Messages, ct);
+        return PlatformBooking.Text(PlatformBooking.Object(answer, "data"), "id");
+    }
+
+    /// <summary>Opens a file that came with a message, or is told where it is. The caller closes the answer.</summary>
+    /// <param name="path">As Channex wrote it: below its attachments and nowhere else, because this call carries the key.</param>
+    public async Task<HttpResponseMessage> AttachmentAsync(string path, CancellationToken ct)
+    {
+        await calls.TakeAsync(CallKind.Messages, ct);
+        try
+        {
+            HttpResponseMessage r = await http.GetAsync(new Uri(path, UriKind.Relative), HttpCompletionOption.ResponseHeadersRead, ct);
+            if (r.IsSuccessStatusCode || r.Headers.Location is not null)
+            {
+                return r;
+            }
+            using (r)
+            {
+                throw new ChannexException($"Channex did not give the file ({(int)r.StatusCode}).", status: r.StatusCode);
+            }
+        }
+        catch (Exception e) when (e is HttpRequestException || (e is OperationCanceledException && !ct.IsCancellationRequested))
+        {
+            throw new ChannexException("Channex did not give the file.", inner: e);
+        }
+    }
+
     /// <param name="kind">Null: it was counted already.</param>
     private async Task<JsonElement> SendAsync(HttpMethod method, string url, JsonObject? body, CallKind? kind, CancellationToken ct)
     {
@@ -257,6 +356,7 @@ internal sealed class ChannexClient(HttpClient http, ChannelCalls calls)
         }
         CallGroup group = url.StartsWith("booking_revisions", StringComparison.Ordinal) || url.StartsWith("live_feed", StringComparison.Ordinal) ? CallGroup.Bookings
             : url.StartsWith("reviews", StringComparison.Ordinal) || url.StartsWith("applications", StringComparison.Ordinal) ? CallGroup.Reviews
+            : url.StartsWith("message_threads", StringComparison.Ordinal) ? CallGroup.Messages
             : CallGroup.Other;
         try
         {
@@ -310,6 +410,11 @@ internal sealed class ChannexClient(HttpClient http, ChannelCalls calls)
 
     private static ChannexException Refused(HttpResponseMessage r, JsonElement answer, CallGroup group)
     {
+        if (group == CallGroup.Messages && r.StatusCode is (HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden))
+        {
+            // Channex says the same about one conversation that this key may not see, or one house without the app.
+            return new ChannexException("Channex does not open this conversation.", status: r.StatusCode);
+        }
         if (r.StatusCode == HttpStatusCode.Forbidden && group == CallGroup.Reviews)
         {
             // Channex says the same when only its reviews are not switched on for a house. The key may be fine.

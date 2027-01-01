@@ -2,7 +2,7 @@
 
 `hotels/` (`Fbmcp.Crud.Hotels.Api` and `Fbmcp.Crud.Hotels.Data`) manages per-owner hotel reference data: properties with room inventory and operating seasons, monthly KPI budgets/targets, and calendar/comp-set events.
 
-All records are scoped to `HotelProperty.OwnerId` (`ClaimsPrincipal.OwnerId()`). Requests targeting a property owned by another user return `404 Not Found`. All endpoints live under `/api/v1` and require `AuthPolicies.Viewer`.
+All records are scoped to `HotelProperty.OwnerId` (`ClaimsPrincipal.Caller()`). Requests targeting a property owned by another user return `404 Not Found`. All endpoints live under `/api/v1` and require the permission `records.use`.
 
 ## Data Model (`HotelsDbContext`)
 

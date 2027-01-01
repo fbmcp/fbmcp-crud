@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Fbmcp.Crud.RealEstate.Data;
@@ -10,10 +11,11 @@ using Microsoft.EntityFrameworkCore;
 namespace Fbmcp.Crud.RealEstate.Api.Channels;
 
 /// <summary>
-/// Guests who wait for the owner's answer. Only Airbnb asks; Booking.com books at once. The newest are read every
-/// minute. All that can still wait are read less often the more there are, to learn what was answered elsewhere.
+/// Guests who wait for the owner's answer. Only Airbnb asks; Booking.com books at once. They are read when
+/// Channex announces something, when an Airbnb account is linked, and once a day. When all were just read, only the newest
+/// are, and all again a little later: how soon depends on how many there are.
 /// </summary>
-internal sealed class ChannelRequests(RealEstateDbContext db, ChannexClient channex, TimeProvider time)
+internal sealed partial class ChannelRequests(RealEstateDbContext db, ChannexClient channex, TimeProvider time, ILogger<ChannelRequests> log)
 {
     /// <summary>How long Airbnb waits for an answer to a request to book or an inquiry.</summary>
     public static readonly TimeSpan AnswerTime = TimeSpan.FromHours(24);
@@ -24,7 +26,8 @@ internal sealed class ChannelRequests(RealEstateDbContext db, ChannexClient chan
     /// <summary>Read twice, in case a request reaches the list late.</summary>
     private static readonly TimeSpan Overlap = TimeSpan.FromMinutes(10);
 
-    private static readonly TimeSpan Often = TimeSpan.FromMinutes(1);
+    /// <summary>After a reading that broke off, and the least time between two readings of all.</summary>
+    private static readonly TimeSpan Again = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan PerPage = TimeSpan.FromSeconds(10);
 
     private static readonly (string Event, ChannelRequestKind Kind)[] Kinds =
@@ -34,15 +37,16 @@ internal sealed class ChannelRequests(RealEstateDbContext db, ChannexClient chan
     public async Task ReadAsync(CancellationToken ct)
     {
         DateTimeOffset now = time.GetUtcNow(), oldest = now - AnswerTime;
+        // Nobody announces that the time to answer is over.
+        await db.ChannelRequests.Where(r => r.Kind != ChannelRequestKind.Change && r.MadeAt <= oldest).ExecuteDeleteAsync(ct);
         ChannelProgress progress = await db.ChannelProgress.AsNoTracking().FirstAsync(ct);
         if (progress.RequestsNextAt > now)
         {
             return;
         }
         // Set before, so a reading that breaks off is not begun again at once. An announcement during it sets it again.
-        DateTimeOffset next = now + Often;
-        await db.ChannelProgress.ExecuteUpdateAsync(u => u.SetProperty(p => p.RequestsNextAt, next), ct);
-        await db.ChannelRequests.Where(r => r.Kind != ChannelRequestKind.Change && r.MadeAt <= oldest).ExecuteDeleteAsync(ct);
+        DateTimeOffset retry = now + Again;
+        await db.ChannelProgress.ExecuteUpdateAsync(u => u.SetProperty(p => p.RequestsNextAt, retry), ct);
         bool full = progress.RequestsReadAt is null || progress.RequestsFullAt is null || progress.RequestsFullAt <= now;
         int pages = 0;
         if (await db.ChannelAccounts.AnyAsync(a => a.Active && a.Platform == "Airbnb", ct))
@@ -72,9 +76,10 @@ internal sealed class ChannelRequests(RealEstateDbContext db, ChannexClient chan
             await db.ChannelRequests.ExecuteDeleteAsync(ct);
         }
         TimeSpan wait = PerPage * pages;
-        DateTimeOffset all = now + (wait > Often ? wait : Often);
+        DateTimeOffset all = now + (wait > Again ? wait : Again), next = full ? now.AddDays(1) : progress.RequestsFullAt!.Value;
         await db.ChannelProgress.ExecuteUpdateAsync(u => u.SetProperty(p => p.RequestsReadAt, now)
             .SetProperty(p => p.RequestsFullAt, p => full ? all : p.RequestsFullAt), ct);
+        await db.ChannelProgress.Where(p => p.RequestsNextAt == retry).ExecuteUpdateAsync(u => u.SetProperty(p => p.RequestsNextAt, next), ct);
     }
 
     /// <summary>Saves those that wait and removes those that are answered. Returns the ids that wait.</summary>
@@ -103,7 +108,26 @@ internal sealed class ChannelRequests(RealEstateDbContext db, ChannexClient chan
             }
         }
         db.ChannelRequests.RemoveRange(known.Values);
-        await db.SaveChangesAsync(ct);
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (CryptographicException e)
+        {
+            // One owner's key is gone. The requests of the others are saved.
+            db.ChangeTracker.Clear();
+            if (page.Count > 1)
+            {
+                foreach (JsonElement item in page)
+                {
+                    await SaveAsync([item], kind, oldest, ct);
+                }
+            }
+            else
+            {
+                LogNotSaved(log, e, ids.FirstOrDefault());
+            }
+        }
         db.ChangeTracker.Clear();
         return waiting;
     }
@@ -169,4 +193,7 @@ internal sealed class ChannelRequests(RealEstateDbContext db, ChannexClient chan
 
     private static DateOnly? Day(JsonElement e, string name) =>
         DateOnly.TryParseExact(PlatformBooking.Text(e, name), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out DateOnly d) ? d : null;
+
+    [LoggerMessage(1, LogLevel.Critical, "Request {Request} could not be encrypted and is not saved.")]
+    private static partial void LogNotSaved(ILogger log, Exception e, string? request);
 }

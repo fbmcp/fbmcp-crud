@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Ioannis Brant-Ioannidis
 // SPDX-License-Identifier: MIT
 
+using Fbmcp.Auth.Database;
 using Fbmcp.Crud.RealEstate.Data;
 using Microsoft.EntityFrameworkCore;
 
@@ -9,6 +10,7 @@ namespace Fbmcp.Crud.RealEstate.Api.Channels;
 /// <summary>
 /// Channex counts calls about bookings and guests' requests apart from all others. "Later" ones leave a third free.
 /// Reviews count with the others and are "later" too, but what goes wrong with them stops only them.
+/// Guests' messages are counted for themselves.
 /// </summary>
 internal enum CallKind
 {
@@ -20,6 +22,12 @@ internal enum CallKind
 
     /// <summary>A reply that its owner just approved. It does not wait behind what runs by itself.</summary>
     Reply,
+
+    /// <summary>A guest's message that waits to be read, or the owner's answer.</summary>
+    Messages,
+
+    /// <summary>Looking for messages that nobody announced.</summary>
+    MessagesLater,
 }
 
 /// <summary>Whose calls stop when a call fails.</summary>
@@ -28,6 +36,7 @@ internal enum CallGroup
     Bookings,
     Other,
     Reviews,
+    Messages,
 }
 
 /// <summary>
@@ -75,7 +84,7 @@ internal sealed partial class ChannelCalls(IServiceScopeFactory scopes, ChannexO
     {
         DateTimeOffset now = time.GetUtcNow();
         string[] names = group == CallGroup.Reviews ? [Name(CallGroup.Reviews), Name(CallGroup.Other)] : [Name(group)];
-        await using AsyncServiceScope scope = scopes.CreateAsyncScope();
+        await using AsyncServiceScope scope = scopes.CreateWorkerScope();
         return await Db(scope).ChannelBudgets.AnyAsync(b => names.Contains(b.Name) && b.PausedUntil > now, ct);
     }
 
@@ -85,13 +94,15 @@ internal sealed partial class ChannelCalls(IServiceScopeFactory scopes, ChannexO
         {
             return false;
         }
-        bool bookings = Group(kind) == CallGroup.Bookings;
-        (double most, double perSecond) = Allowance(options, bookings);
-        double needed = kind is CallKind.BookingsLater or CallKind.OtherLater or CallKind.Reviews ? 1 + (most / 3) : 1;
-        string name = Name(bookings ? CallGroup.Bookings : CallGroup.Other);
+        CallGroup counted = Group(kind) is CallGroup.Reviews ? CallGroup.Other : Group(kind);
+        // Channex allows as many calls about messages as about bookings.
+        (double most, double perSecond) = Allowance(options, counted != CallGroup.Other);
+        double needed = kind is CallKind.BookingsLater or CallKind.OtherLater or CallKind.Reviews or CallKind.MessagesLater ? 1 + (most / 3) : 1;
+        string name = Name(counted);
         DateTimeOffset now = time.GetUtcNow();
-        // Its own connection: a caller's open transaction would hold the count, and with it every other call.
-        await using AsyncServiceScope scope = scopes.CreateAsyncScope();
+        // Its own connection: a caller's open transaction would hold the count, and with it every other call. As the worker,
+        // because the count is of all owners together.
+        await using AsyncServiceScope scope = scopes.CreateWorkerScope();
         return await Db(scope).Database.ExecuteSqlAsync(
             $"""
              INSERT INTO channel_budgets AS b (name, free, counted_at, failures) VALUES ({name}, {most - 1}, {now}, 0)
@@ -121,7 +132,7 @@ internal sealed partial class ChannelCalls(IServiceScopeFactory scopes, ChannexO
             return;
         }
         string name = Name(group);
-        await using AsyncServiceScope scope = scopes.CreateAsyncScope();
+        await using AsyncServiceScope scope = scopes.CreateWorkerScope();
         RealEstateDbContext db = Db(scope);
         await db.ChannelBudgets.Where(b => b.Name == name && b.Failures > 0).ExecuteUpdateAsync(u => u.SetProperty(b => b.Failures, 0), ct);
         _failing = await db.ChannelBudgets.AnyAsync(b => b.Failures > 0, ct);
@@ -136,7 +147,7 @@ internal sealed partial class ChannelCalls(IServiceScopeFactory scopes, ChannexO
             return;
         }
         string name = Name(group);
-        await using AsyncServiceScope scope = scopes.CreateAsyncScope();
+        await using AsyncServiceScope scope = scopes.CreateWorkerScope();
         RealEstateDbContext db = Db(scope);
         if (group == CallGroup.Reviews)
         {
@@ -172,6 +183,7 @@ internal sealed partial class ChannelCalls(IServiceScopeFactory scopes, ChannexO
     {
         CallKind.Bookings or CallKind.BookingsLater => CallGroup.Bookings,
         CallKind.Reviews or CallKind.Reply => CallGroup.Reviews,
+        CallKind.Messages or CallKind.MessagesLater => CallGroup.Messages,
         _ => CallGroup.Other,
     };
 
@@ -179,6 +191,7 @@ internal sealed partial class ChannelCalls(IServiceScopeFactory scopes, ChannexO
     {
         CallGroup.Bookings => "bookings",
         CallGroup.Reviews => "reviews",
+        CallGroup.Messages => "messages",
         _ => "other",
     };
 

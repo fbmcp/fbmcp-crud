@@ -76,6 +76,90 @@ internal sealed class StandInChannex(TestTime time) : HttpMessageHandler
         return id;
     }
 
+    public Dictionary<string, JsonObject> Threads { get; } = [];
+
+    /// <summary>What was said, by conversation, in the order it was said.</summary>
+    public Dictionary<string, List<JsonObject>> Said { get; } = [];
+
+    /// <summary>A conversation with a guest at a platform.</summary>
+    public string Talk(string property, string guest, string? booking = null, string platform = "Airbnb")
+    {
+        string id = $"thread-{++_made}";
+        var of = new JsonObject { ["property"] = new JsonObject { ["data"] = new JsonObject { ["id"] = property } } };
+        Threads[id] = new JsonObject
+        {
+            ["type"] = "message_thread",
+            ["id"] = id,
+            ["attributes"] = new JsonObject { ["title"] = guest, ["provider"] = platform, ["is_closed"] = false, ["message_count"] = 0, ["last_message"] = null },
+            ["relationships"] = of,
+        };
+        Said[id] = [];
+        if (booking is not null)
+        {
+            Assign(id, booking);
+        }
+        return id;
+    }
+
+    public void Assign(string thread, string booking) =>
+        Threads[thread]["relationships"]!["booking"] = new JsonObject { ["data"] = new JsonObject { ["id"] = booking } };
+
+    public string Say(string thread, string sender, string? text, DateTimeOffset at, JsonNode? meta = null, params string[] files)
+    {
+        string id = $"message-{++_made}";
+        string when = at.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.ffffff", CultureInfo.InvariantCulture);
+        Said[thread].Add(new JsonObject
+        {
+            ["type"] = "message",
+            ["id"] = id,
+            ["attributes"] = new JsonObject
+            {
+                ["message"] = text,
+                ["sender"] = sender,
+                ["attachments"] = new JsonArray([.. files.Select(f => JsonValue.Create(f))]),
+                ["inserted_at"] = when,
+                ["meta"] = meta,
+            },
+        });
+        JsonNode a = Threads[thread]["attributes"]!;
+        a["message_count"] = Said[thread].Count;
+        a["last_message"] = new JsonObject { ["message"] = text, ["sender"] = sender, ["inserted_at"] = when };
+        return id;
+    }
+
+    private HttpResponseMessage Thread(HttpRequestMessage request, string path, JsonNode body)
+    {
+        string[] parts = path.Split('/');
+        if (parts.Length == 1)
+        {
+            string property = Query(request.RequestUri!)["filter[property_id]"];
+            return ReviewsOn.Contains(property)
+                ? Page(request.RequestUri!, Threads.Values.Where(t => Property(t) == property))
+                : Answer(HttpStatusCode.Forbidden);
+        }
+        if (!Threads.TryGetValue(parts[1], out JsonObject? thread))
+        {
+            return Answer(HttpStatusCode.NotFound);
+        }
+        if (parts.Length == 2)
+        {
+            return Answer(HttpStatusCode.OK, new JsonObject { ["data"] = thread.DeepClone() }.ToJsonString());
+        }
+        if (request.Method == HttpMethod.Get)
+        {
+            return Page(request.RequestUri!, Said[parts[1]].AsEnumerable().Reverse());
+        }
+        string id = Say(parts[1], "property", body["message"]!["message"]!.GetValue<string>(), time.Now);
+        return Answer(HttpStatusCode.OK, new JsonObject { ["data"] = new JsonObject { ["id"] = id, ["type"] = "message" } }.ToJsonString());
+    }
+
+    private static HttpResponseMessage Photo()
+    {
+        var r = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent([1, 2, 3]) };
+        r.Content.Headers.ContentType = new("image/png");
+        return r;
+    }
+
     /// <summary>What was sent to answer each request.</summary>
     public Dictionary<string, string> Answers { get; } = [];
 
@@ -211,6 +295,11 @@ internal sealed class StandInChannex(TestTime time) : HttpMessageHandler
                         .OrderByDescending(r => r["attributes"]!["received_at"]!.GetValue<string>(), StringComparer.Ordinal)),
                 "POST applications/install" => ReviewsOn.Add(json["application_installation"]!["property_id"]!.GetValue<string>())
                     ? Answer(HttpStatusCode.OK) : Answer(HttpStatusCode.UnprocessableEntity),
+                _ when path.StartsWith("message_threads", StringComparison.Ordinal) => Thread(request, path, json),
+                "GET attachments/photo-1" => Photo(),
+                _ when call.StartsWith("GET properties/", StringComparison.Ordinal) => Answer(Properties.ContainsKey(path.Split('/')[1]) ? HttpStatusCode.OK : HttpStatusCode.NotFound),
+                _ when call.EndsWith("/deactivate", StringComparison.Ordinal) => Deactivate(path.Split('/')[1]),
+                _ when request.Method == HttpMethod.Delete => Remove(path.Split('/')[0], path.Split('/')[1], request.RequestUri.Query == "?force=true"),
                 _ when call.StartsWith("POST reviews/", StringComparison.Ordinal) => Reply(path.Split('/')[1], json["reply"]!["reply"]!.GetValue<string>()),
                 _ when call.StartsWith("POST groups/", StringComparison.Ordinal) => Members.Add((path.Split('/')[1], path.Split('/')[3]))
                     ? Answer(HttpStatusCode.OK) : Answer(HttpStatusCode.UnprocessableEntity),
@@ -221,6 +310,47 @@ internal sealed class StandInChannex(TestTime time) : HttpMessageHandler
                 _ => Answer(HttpStatusCode.NotFound),
             };
         }
+    }
+
+    private HttpResponseMessage Deactivate(string account)
+    {
+        if (!Accounts.TryGetValue(account, out JsonObject? a))
+        {
+            return Answer(HttpStatusCode.NotFound);
+        }
+        a["attributes"]!["is_active"] = false;
+        return Answer(HttpStatusCode.OK);
+    }
+
+    /// <summary>An active account is refused, and so is a property with accounts unless it is forced, and a group with properties.</summary>
+    private HttpResponseMessage Remove(string what, string id, bool force)
+    {
+        bool Sells(JsonObject a) => a["attributes"]!["properties"]!.AsArray().Any(p => p!.GetValue<string>() == id);
+        bool known = what switch { "channels" => Accounts.ContainsKey(id), "properties" => Properties.ContainsKey(id), "groups" => Groups.ContainsKey(id), _ => false };
+        if (!known)
+        {
+            return Answer(HttpStatusCode.NotFound);
+        }
+        switch (what)
+        {
+            case "channels" when Accounts[id]["attributes"]!["is_active"]!.GetValue<bool>():
+                return Answer(HttpStatusCode.UnprocessableEntity);
+            case "channels":
+                Accounts.Remove(id);
+                break;
+            case "properties" when !force && Accounts.Values.Any(Sells):
+                return Answer(HttpStatusCode.UnprocessableEntity);
+            case "properties":
+                Properties.Remove(id);
+                Members.RemoveWhere(m => m.Property == id);
+                break;
+            case "groups" when Members.Any(m => m.Group == id):
+                return Answer(HttpStatusCode.BadRequest);
+            default:
+                Groups.Remove(id);
+                break;
+        }
+        return Answer(HttpStatusCode.OK, """{"meta":{"message":"Success"}}""");
     }
 
     private static string Property(JsonObject review) => review["relationships"]!["property"]!["data"]!["id"]!.GetValue<string>();

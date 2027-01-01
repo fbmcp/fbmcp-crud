@@ -1,9 +1,12 @@
 // Copyright (c) 2026 Ioannis Brant-Ioannidis
 // SPDX-License-Identifier: MIT
 
+using Fbmcp.Auth.Identity;
+using Fbmcp.Auth.Tests;
 using System.Net;
 
 using System.Text.Json.Nodes;
+using Fbmcp.Auth.Database;
 using Fbmcp.Crud.RealEstate.Api;
 using Fbmcp.Crud.RealEstate.Api.Channels;
 using Fbmcp.Crud.RealEstate.Api.Reviews;
@@ -23,7 +26,7 @@ internal sealed class ChannelApi(bool worker = false, params (string Key, string
 
     private StandInChannex? _channex;
 
-    public StandInChannex Channex => _channex ??= new StandInChannex(Time);
+    public StandInChannex Channex { get => _channex ??= new StandInChannex(Time); init => _channex = value; }
 
     public StandInModel Model { get; } = new();
 
@@ -34,6 +37,9 @@ internal sealed class ChannelApi(bool worker = false, params (string Key, string
     {
         builder.UseSetting("Channex:ApiKey", StandInChannex.Key);
         builder.UseSetting("Channex:WebhookSecret", Secret);
+        // A test that is about them switches them on.
+        builder.UseSetting("Channex:Reviews", "false");
+        builder.UseSetting("Channex:Messages", "false");
         // The clock stands still, so a minute's calls must be enough for a whole test.
         foreach (string limit in (string[])["BookingCallsPerMinute", "BookingCallsPerHour", "CallsPerMinute", "CallsPerDay"])
         {
@@ -118,10 +124,16 @@ internal sealed class ChannelApi(bool worker = false, params (string Key, string
         return house is not null;
     }
 
+    /// <summary>What the service does by itself, or the whole database.</summary>
     public async Task Do<T>(Func<T, Task> what)
         where T : notnull
     {
-        await using AsyncServiceScope scope = Services.CreateAsyncScope();
+        if (what is Func<RealEstateDbContext, Task> all)
+        {
+            await Db(all);
+            return;
+        }
+        await using AsyncServiceScope scope = Services.GetRequiredService<IServiceScopeFactory>().CreateWorkerScope();
         await what(scope.ServiceProvider.GetRequiredService<T>());
     }
 }
@@ -247,7 +259,7 @@ public sealed class ChannelTests : IAsyncLifetime
         Assert.Equal(("Grace Hopper", BookingChannel.Booking, "Booking.com", "Rb1", 3), (b.GuestName, b.Channel, b.Source, b.ReservationCode, b.Guests));
         Assert.Equal((300m, 45m, 255m), (b.GrossAmount, b.Fees, b.NetAmount));
         Assert.Equal(0, Channex.Waiting);
-        BookingContactDto contact = await (await _c.GetAsync($"/api/v1/houses/{h}/bookings/{b.Id}/contact")).Read<BookingContactDto>();
+        StayContactDto contact = await (await _c.GetAsync($"/api/v1/houses/{h}/bookings/{b.Id}/contact")).Read<StayContactDto>();
         Assert.Equal(("guest@platform.test", "+30 1", "Late arrival"), (contact.Email, contact.Phone, contact.Message));
 
         BookingDto noted = await (await _c.Put($"/api/v1/houses/{h}/bookings/{b.Id}", Stay(D(60), D(61), BookingStatus.Cancelled) with { Notes = "Key in the box" })).Read<BookingDto>();
@@ -346,6 +358,44 @@ public sealed class ChannelTests : IAsyncLifetime
         await _api.Round();
         BookingDto b = Assert.Single(await Bookings(h));
         Assert.Equal((typed.Id, "Ground floor", "Booking.com", false), (b.Id, b.Notes, b.Source, b.DoubleBooked));
+    }
+
+    [Fact]
+    public async Task A_contact_stays_when_a_platform_gives_none_or_only_stars()
+    {
+        (Guid h, string p) = await Connected();
+        BookingDto typed = await (await _c.Post($"/api/v1/houses/{h}/bookings",
+            Stay(D(5), D(8), channel: BookingChannel.Booking) with { Contact = new StayContactInput("own@example.test", "+30 210 0000000") })).Read<BookingDto>();
+        async Task<(string?, string?)> Contact()
+        {
+            StayContactDto c = await (await _c.GetAsync($"/api/v1/houses/{h}/bookings/{typed.Id}/contact")).Read<StayContactDto>();
+            return (c.Email, c.Phone);
+        }
+
+        Channex.Sell(p, "x", D(5), D(8), change: a => a["customer"] = new JsonObject { ["name"] = "Grace" });
+        await _api.Round();
+        Assert.Equal(("own@example.test", "+30 210 0000000"), await Contact());
+        Channex.Sell(p, "x", D(5), D(8), "modified", change: a => a["customer"]!["phone"] = "+30 210 1111111");
+        await _api.Round();
+        Assert.Equal(("guest@platform.test", "+30 210 1111111"), await Contact());
+        Channex.Sell(p, "x", D(5), D(8), "cancelled", change: a => (a["customer"]!["phone"], a["customer"]!["mail"]) = ("+30 ***", "g***@platform.test"));
+        await _api.Round();
+        Assert.Equal(("guest@platform.test", "+30 210 1111111"), await Contact());
+    }
+
+    [Fact]
+    public async Task A_platforms_guest_is_recognised_by_phone_but_never_by_the_platforms_email()
+    {
+        (Guid h, string p) = await Connected();
+        Channex.Sell(p, "x", D(5), D(8), change: a => a["customer"]!["phone"] = "+30 210 1111111");
+        Channex.Sell(p, "y", D(15), D(18), change: a => a["customer"]!["phone"] = "+30 2101111111");
+        Channex.Sell(p, "z", D(25), D(28), change: a => a["customer"] = new JsonObject { ["name"] = "Grace", ["mail"] = "guest@platform.test" });
+        await _api.Round();
+        BookingDto[] b = [.. (await Bookings(h)).OrderBy(x => x.CheckIn)];
+        async Task<IEnumerable<Guid>> Others(BookingDto x) =>
+            (await (await _c.GetAsync($"/api/v1/houses/{h}/bookings/{x.Id}/contact")).Read<StayContactDto>()).OtherStays.Select(s => s.Id);
+        Assert.Equal([b[1].Id], await Others(b[0]));
+        Assert.Empty(await Others(b[2]));
     }
 
     [Fact]
@@ -839,9 +889,10 @@ public sealed class ChannelHostTests
             await c.PostAsync($"/api/v1/houses/{h.Id}/channel", null);
             await Until(async () => (await (await c.GetAsync($"/api/v1/houses/{h.Id}/channel")).Read<ChannelStatusDto>()).Live);
 
-            // The clock of this test stands still, so the once-a-minute look never comes: only the announcement can bring it.
+            // The clock of this test stands still, so the daily look never comes: only the announcement can bring it.
             api.Channex.Sell(api.Channex.Properties.Keys.Single(), "x", new DateOnly(2026, 4, 1), new DateOnly(2026, 4, 3));
             HttpClient channex = api.CreateClient();
+            channex.DefaultRequestHeaders.Add(TestCaller.Header, ServiceNames.Proxy);
             Assert.Equal(HttpStatusCode.Unauthorized, (await channex.PostAsync("/api/v1/channel-events", null)).StatusCode);
             channex.DefaultRequestHeaders.Add(ChannelEndpoints.SecretHeader, ChannelApi.Secret);
             Assert.Equal(HttpStatusCode.NoContent, (await channex.PostAsync("/api/v1/channel-events", null)).StatusCode);
@@ -865,7 +916,9 @@ public sealed class ChannelHostTests
                 RentalMode.ShortLet, 120m, null, null, Currency: "EUR"))).Read<HouseDto>();
             Assert.False((await (await c.GetAsync($"/api/v1/houses/{h.Id}/channel")).Read<ChannelStatusDto>()).Available);
             Assert.Equal(HttpStatusCode.Conflict, (await c.PostAsync($"/api/v1/houses/{h.Id}/channel", null)).StatusCode);
-            Assert.Equal(HttpStatusCode.NotFound, (await api.CreateClient().PostAsync("/api/v1/channel-events", null)).StatusCode);
+            using HttpClient outside = api.CreateClient();
+            outside.DefaultRequestHeaders.Add(TestCaller.Header, ServiceNames.Proxy);
+            Assert.Equal(HttpStatusCode.NotFound, (await outside.PostAsync("/api/v1/channel-events", null)).StatusCode);
         }
         finally
         {
@@ -880,6 +933,19 @@ public sealed class ChannelHostTests
     {
         IConfiguration config = new ConfigurationBuilder().AddInMemoryCollection([new(key, value)]).Build();
         Assert.Throws<InvalidOperationException>(() => ChannexOptions.Read(config));
+    }
+
+    [Fact]
+    public void Reviews_and_messages_are_on_unless_switched_off()
+    {
+        static ChannexOptions Read(params (string Key, string Value)[] settings) => ChannexOptions.Read(new ConfigurationBuilder()
+            .AddInMemoryCollection(settings.Select(s => new KeyValuePair<string, string?>("Channex:" + s.Key, s.Value))).Build());
+
+        ChannexOptions o = Read(("ApiKey", "k"));
+        Assert.True(o is { Reviews: true, Messages: true });
+        Assert.False(Read(("ApiKey", "k"), ("Messages", "false")).Messages);
+        // Without Channex there is nothing to protect.
+        Assert.False(Read().Enabled);
     }
 
     private static async Task Until(Func<Task<bool>> done)

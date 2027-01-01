@@ -54,6 +54,8 @@ public sealed class MonitoringDbContext(DbContextOptions<MonitoringDbContext> op
         b.Entity<IncidentEvidence>(e =>
         {
             e.HasKey(x => x.Id);
+            // The program makes the id. Without this, one that is added to a stored incident is taken for a stored one.
+            e.Property(x => x.Id).ValueGeneratedNever();
             e.Property(x => x.WorkflowId).HasMaxLength(200);
             e.Property(x => x.Entity).HasMaxLength(200);
             e.Property(x => x.RuleId).HasMaxLength(200);
@@ -69,6 +71,8 @@ public sealed class MonitoringDbContext(DbContextOptions<MonitoringDbContext> op
         b.Entity<IncidentTimelineEntry>(e =>
         {
             e.HasKey(x => x.Id);
+            // The program makes the id. Without this, one that is added to a stored incident is taken for a stored one.
+            e.Property(x => x.Id).ValueGeneratedNever();
             e.Property(x => x.AuthorUserId).HasMaxLength(120);
             e.Property(x => x.AuthorName).HasMaxLength(200);
             e.Property(x => x.Source).HasMaxLength(64);
@@ -96,6 +100,8 @@ public sealed class MonitoringDbContext(DbContextOptions<MonitoringDbContext> op
         b.Entity<ExternalIssueLink>(e =>
         {
             e.HasKey(x => x.Id);
+            // The program makes the id. Without this, one that is added to a stored incident is taken for a stored one.
+            e.Property(x => x.Id).ValueGeneratedNever();
             e.Property(x => x.ExternalId).HasMaxLength(200);
             e.Property(x => x.ExternalKey).HasMaxLength(120);
             e.Property(x => x.ExternalUrl).HasMaxLength(1000);

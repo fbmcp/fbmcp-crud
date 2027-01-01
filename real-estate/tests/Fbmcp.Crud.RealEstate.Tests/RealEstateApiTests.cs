@@ -82,6 +82,9 @@ public sealed class RealEstateApiTests(ApiFactory api) : IClassFixture<ApiFactor
         Assert.Equal(HttpStatusCode.NotFound, (await other.GetAsync($"/api/v1/houses/{h.Id}/ledger")).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await other.GetAsync($"/api/v1/houses/{h.Id}/summary")).StatusCode);
 
+        Assert.Equal(HttpStatusCode.NotFound, (await other.GetAsync($"/api/v1/houses/{h.Id}/facts")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await other.Post($"/api/v1/houses/{h.Id}/facts", new FactInput("Mine", null, null, null, FactAudience.Anyone))).StatusCode);
+
         // A child of the owner's house cannot be reached through the other user's house either.
         BookingDto b = await (await owner.Post($"/api/v1/houses/{h.Id}/bookings", Stay(new(2026, 4, 1), new(2026, 4, 3)))).Read<BookingDto>();
         HouseDto theirs = await NewHouse(other);
@@ -360,7 +363,7 @@ public sealed class RealEstateApiTests(ApiFactory api) : IClassFixture<ApiFactor
     [InlineData("2024-03-01", Recurrence.Yearly, "2026-03-15", "2027-03-01")]
     public void The_next_due_day_is_the_first_step_after_the_task_was_done(string due, Recurrence r, string done, string expected) =>
         Assert.Equal(DateOnly.Parse(expected, System.Globalization.CultureInfo.InvariantCulture),
-            MaintenanceEndpoints.NextDue(DateOnly.Parse(due, System.Globalization.CultureInfo.InvariantCulture), r,
+            FinishedTasks.NextDue(DateOnly.Parse(due, System.Globalization.CultureInfo.InvariantCulture), r,
                 DateOnly.Parse(done, System.Globalization.CultureInfo.InvariantCulture)));
 
     private static TenancyInput Let(DateOnly from, DateOnly? to, int rentDay = 1) => new("Grace", from, to, 900m, 1_800m, rentDay, null);
@@ -503,15 +506,15 @@ public sealed class RealEstateApiTests(ApiFactory api) : IClassFixture<ApiFactor
         // Today is 15 March 2026. Each list is longer than one page can be.
         HttpClient c = api.As("crud-long");
         HouseDto h = await NewHouse(c);
-        await using (AsyncServiceScope scope = api.Services.CreateAsyncScope())
+        await api.Db(async db =>
         {
-            RealEstateDbContext db = scope.ServiceProvider.GetRequiredService<RealEstateDbContext>();
             // The newest booking ends on 1 March 2026; one more arrives this week.
             await db.Database.ExecuteSqlAsync(
                 $"""
-                 INSERT INTO bookings (id, house_id, guest_name, check_in, check_out, guests, channel, gross_amount, fees, status, created_at, updated_at)
-                 SELECT gen_random_uuid(), {h.Id}, 'Guest ' || i, date '2026-03-01' - i, date '2026-03-01' - i + 1, 1, 'Direct', 100, 0, 'Confirmed', now(), now()
-                 FROM generate_series(1, 2100) i
+                 WITH someone AS (INSERT INTO people (id, owner_id, created_at) VALUES (gen_random_uuid(), 'user-crud-long', now()) RETURNING id)
+                 INSERT INTO bookings (id, house_id, person_id, code, check_in, check_out, guests, channel, gross_amount, fees, status, created_at, updated_at)
+                 SELECT gen_random_uuid(), {h.Id}, someone.id, 'L' || i, date '2026-03-01' - i, date '2026-03-01' - i + 1, 1, 'Direct', 100, 0, 'Confirmed', now(), now()
+                 FROM generate_series(1, 2100) i, someone
                  """);
             // All on the same day, so that only the id says which comes first.
             await db.Database.ExecuteSqlAsync(
@@ -519,14 +522,21 @@ public sealed class RealEstateApiTests(ApiFactory api) : IClassFixture<ApiFactor
                  INSERT INTO ledger_entries (id, house_id, date, kind, category, amount, created_at, updated_at)
                  SELECT gen_random_uuid(), {h.Id}, date '2025-06-01', 'Expense', 'Utilities', i, timestamptz '2025-06-01', now() FROM generate_series(1, 1200) i
                  """);
-            await db.Database.ExecuteSqlAsync(
-                $"""
-                 INSERT INTO maintenance_tasks (id, house_id, title, category, priority, due_date, status, recurrence, completed_on, created_at, updated_at)
-                 SELECT gen_random_uuid(), {h.Id}, 'Old ' || i, 'Safety', 'Normal', date '2025-01-01' - i, 'Done', 'None', date '2025-01-01', now(), now() FROM generate_series(1, 2100) i
-                 UNION ALL
-                 SELECT gen_random_uuid(), {h.Id}, 'Late ' || i, 'Safety', 'Normal', date '2026-03-01' - i, 'Planned', 'None', null, now(), now() FROM generate_series(1, 60) i
-                 """);
-        }
+            MaintenanceTask Task(string title, DateOnly due, DateOnly? done) => new()
+            {
+                Id = Guid.NewGuid(),
+                HouseId = h.Id,
+                Title = title,
+                Category = MaintenanceCategory.Safety,
+                Priority = MaintenancePriority.Normal,
+                DueDate = due,
+                Status = done is null ? MaintenanceStatus.Planned : MaintenanceStatus.Done,
+                CompletedOn = done,
+            };
+            db.Maintenance.AddRange(Enumerable.Range(1, 2100).Select(i => Task($"Old {i}", new DateOnly(2025, 1, 1).AddDays(-i), new(2025, 1, 1))));
+            db.Maintenance.AddRange(Enumerable.Range(1, 60).Select(i => Task($"Late {i}", new DateOnly(2026, 3, 1).AddDays(-i), null)));
+            await db.SaveChangesAsync();
+        });
         BookingDto next = await (await c.Post($"/api/v1/houses/{h.Id}/bookings", Stay(new(2026, 3, 17), new(2026, 3, 19)))).Read<BookingDto>();
 
         async Task<List<T>> All<T>(string list, int expected)
@@ -593,7 +603,7 @@ public sealed class RealEstateApiTests(ApiFactory api) : IClassFixture<ApiFactor
             CreatedAt = new(2026, 1, 5, 0, 0, 0, TimeSpan.Zero),
         };
         Assert.Equal([new(2026, 1, 31), new(2026, 2, 28), new(2026, 3, 31)],
-            TenancyEndpoints.Rents(t, [], new(2026, 6, 1)).Select(r => r.DueOn));
+            Rents.Of(t, [], new(2026, 6, 1)).Select(r => r.DueOn));
     }
 
     [Fact]
@@ -656,6 +666,55 @@ public sealed class RealEstateApiTests(ApiFactory api) : IClassFixture<ApiFactor
     }
 
     [Fact]
+    public async Task A_house_keeps_what_guests_should_know()
+    {
+        HttpClient c = api.As("crud-facts");
+        HouseDto h = await NewHouse(c);
+        string url = $"/api/v1/houses/{h.Id}/facts";
+        FactDto parking = await (await c.Post(url, new FactInput(" One space in the garage. ", "Is there parking?", "Vans do not fit.", " ", FactAudience.Anyone))).Read<FactDto>();
+        Assert.Equal(("One space in the garage.", null), (parking.Text, parking.Topic));
+
+        // Without a word on who may be told, it is kept to those who have a booking.
+        using var silent = new StringContent("""{"text":"The Wi-Fi password is sea"}""", System.Text.Encoding.UTF8, "application/json");
+        FactDto wifi = await (await c.PostAsync(url, silent)).Read<FactDto>();
+        Assert.Equal(FactAudience.Booked, wifi.Audience);
+        Assert.Equal(HttpStatusCode.BadRequest, (await c.Post(url, new FactInput("  ", "Pets?", null, null, FactAudience.Anyone))).StatusCode);
+
+        HouseFacts all = await (await c.GetAsync(url)).Read<HouseFacts>();
+        Assert.Equal([parking.Id, wifi.Id], all.Items.Select(f => f.Id));
+        Assert.Equal((24 + 17 + 16 + 25, 5000), (all.Used, all.Limit));
+
+        FactDto changed = await (await c.Put($"{url}/{wifi.Id}", new FactInput("Ask us", null, null, "Wi-Fi", FactAudience.Booked))).Read<FactDto>();
+        Assert.Equal("Wi-Fi", changed.Topic);
+        HouseDto second = await NewHouse(c);
+        Assert.Equal(HttpStatusCode.NotFound, (await c.DeleteAsync($"/api/v1/houses/{second.Id}/facts/{wifi.Id}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await c.DeleteAsync($"{url}/{wifi.Id}")).StatusCode);
+        Assert.Single((await (await c.GetAsync(url)).Read<HouseFacts>()).Items);
+        Assert.Equal(HttpStatusCode.NoContent, (await c.DeleteAsync($"/api/v1/houses/{h.Id}")).StatusCode);
+    }
+
+    [Fact]
+    public async Task What_guests_should_know_has_one_limit_for_the_whole_house()
+    {
+        HttpClient c = api.As("crud-facts-limit");
+        HouseDto h = await NewHouse(c);
+        string url = $"/api/v1/houses/{h.Id}/facts";
+        FactInput Long(int n) => new(new string('a', n), null, null, null, FactAudience.Anyone);
+
+        // Two at once cannot both take the room that is left for one.
+        HttpResponseMessage[] both = await System.Threading.Tasks.Task.WhenAll(c.Post(url, Long(3000)), c.Post(url, Long(3000)));
+        Assert.Equal([HttpStatusCode.Created, HttpStatusCode.Conflict], both.Select(r => r.StatusCode).Order());
+        FactDto first = Assert.Single((await (await c.GetAsync(url)).Read<HouseFacts>()).Items);
+
+        // An entry's own old text does not count when it is changed.
+        Assert.Equal(HttpStatusCode.OK, (await c.Put($"{url}/{first.Id}", Long(5000))).StatusCode);
+        HttpResponseMessage over = await c.Put($"{url}/{first.Id}", Long(4999) with { Topic = "ab" });
+        Assert.Equal(HttpStatusCode.Conflict, over.StatusCode);
+        Assert.Contains("1 character too long", await over.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        Assert.Equal(5000, (await (await c.GetAsync(url)).Read<HouseFacts>()).Used);
+    }
+
+    [Fact]
     public async Task The_OpenAPI_document_has_named_operations_and_string_enums()
     {
         HttpResponseMessage r = await api.As("crud-openapi").GetAsync("/openapi/crud.json");
@@ -665,14 +724,15 @@ public sealed class RealEstateApiTests(ApiFactory api) : IClassFixture<ApiFactor
         Assert.Contains("\"getPortfolioSummary\"", json, StringComparison.Ordinal);
         Assert.Contains("\"short-let\"", json, StringComparison.Ordinal);
 
+        using JsonDocument doc = JsonDocument.Parse(json);
+        string shape = JsonSerializer.Serialize(doc, Indented) + "\n";
+        string file = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../docs/api/real-estate.openapi.json"));
+
         // FBMCP_CRUD_UPDATE_OPENAPI=1 refreshes the committed copy daph generates its client from.
         if (Environment.GetEnvironmentVariable("FBMCP_CRUD_UPDATE_OPENAPI") == "1")
         {
-            string dir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../docs/api"));
-            Directory.CreateDirectory(dir);
-            using JsonDocument doc = JsonDocument.Parse(json);
-            await File.WriteAllTextAsync(Path.Combine(dir, "real-estate.openapi.json"),
-                JsonSerializer.Serialize(doc, Indented) + "\n");
+            await File.WriteAllTextAsync(file, shape);
         }
+        Assert.Equal(await File.ReadAllTextAsync(file), shape);
     }
 }

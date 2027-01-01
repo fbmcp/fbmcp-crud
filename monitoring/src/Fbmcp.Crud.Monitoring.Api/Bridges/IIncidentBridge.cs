@@ -247,14 +247,11 @@ public sealed class JiraIncidentBridge(IHttpClientFactory httpFactory) : IIncide
 
     public ExternalWebhookChange? ParseWebhook(IHeaderDictionary headers, string body, BridgeConnection bridge, string? secret)
     {
-        if (!string.IsNullOrEmpty(secret))
+        // Anybody can send here. Without a secret nothing shows who did.
+        string? sig = headers["X-Hub-Signature"].FirstOrDefault() ?? headers["X-Fbmcp-Signature"].FirstOrDefault();
+        if (string.IsNullOrEmpty(secret) || !SecretProtector.FixedTimeEqualsHex(SecretProtector.ComputeHmacSha256Hex(secret, body), sig))
         {
-            string? sig = headers["X-Hub-Signature"].FirstOrDefault() ?? headers["X-Fbmcp-Signature"].FirstOrDefault();
-            string expected = SecretProtector.ComputeHmacSha256Hex(secret, body);
-            if (!SecretProtector.FixedTimeEqualsHex(expected, sig))
-            {
-                return null;
-            }
+            return null;
         }
 
         using JsonDocument doc = JsonDocument.Parse(body);
@@ -542,14 +539,11 @@ public sealed class WebhookIncidentBridge(IHttpClientFactory httpFactory) : IInc
 
     public ExternalWebhookChange? ParseWebhook(IHeaderDictionary headers, string body, BridgeConnection bridge, string? secret)
     {
-        if (!string.IsNullOrEmpty(secret))
+        // Anybody can send here. Without a secret nothing shows who did.
+        string? sig = headers["X-Fbmcp-Signature"].FirstOrDefault();
+        if (string.IsNullOrEmpty(secret) || !SecretProtector.FixedTimeEqualsHex(SecretProtector.ComputeHmacSha256Hex(secret, body), sig))
         {
-            string? sig = headers["X-Fbmcp-Signature"].FirstOrDefault();
-            string expected = SecretProtector.ComputeHmacSha256Hex(secret, body);
-            if (!SecretProtector.FixedTimeEqualsHex(expected, sig))
-            {
-                return null;
-            }
+            return null;
         }
         using JsonDocument doc = JsonDocument.Parse(body);
         JsonElement root = doc.RootElement;

@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Ioannis Brant-Ioannidis
 // SPDX-License-Identifier: MIT
 
+using Fbmcp.Auth.Identity;
+using Fbmcp.Auth.Tests;
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.Net;
@@ -34,6 +36,9 @@ internal sealed class BusyChannex : HttpMessageHandler
 
     /// <summary>Calls about reviews. Each answer is a full page, so there is always more to read.</summary>
     public int Reviews { get; private set; }
+
+    /// <summary>Calls about guests' conversations.</summary>
+    public int Messages { get; private set; }
 
     /// <summary>When each sold night was first closed from here.</summary>
     public ConcurrentDictionary<string, DateTime> Closed { get; } = new();
@@ -92,7 +97,8 @@ internal sealed class BusyChannex : HttpMessageHandler
         {
             Calls++;
             bool bookings = path.StartsWith("booking_revisions", StringComparison.Ordinal) || path.StartsWith("live_feed", StringComparison.Ordinal);
-            if (!Allowed(bookings ? "bookings" : "other", bookings ? 100 : 300))
+            bool messages = path.StartsWith("message_threads", StringComparison.Ordinal);
+            if (!Allowed(bookings ? "bookings" : messages ? "messages" : "other", bookings || messages ? 100 : 300))
             {
                 Refused++;
                 return StandInChannex.Answer(HttpStatusCode.TooManyRequests, retryAfter: 60);
@@ -107,6 +113,18 @@ internal sealed class BusyChannex : HttpMessageHandler
                 {
                     ["id"] = $"{property}-{page}-{i}",
                     ["attributes"] = new JsonObject { ["content"] = "Nice.", ["ota"] = "AirBNB", ["overall_score"] = 9, ["received_at"] = DateTime.UtcNow.AddDays(-page).ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture) },
+                    ["relationships"] = new JsonObject { ["property"] = new JsonObject { ["data"] = new JsonObject { ["id"] = property } } },
+                }.ToJsonString())) + "]");
+            }
+            if (messages)
+            {
+                Messages++;
+                string property = query.Split("filter[property_id]=")[1].Split('&')[0];
+                int page = int.Parse(query.Split("pagination[page]=")[1].Split('&')[0], CultureInfo.InvariantCulture);
+                return Json(page > 2 ? "[]" : "[" + string.Join(',', Enumerable.Range(0, 100).Select(i => new JsonObject
+                {
+                    ["id"] = $"t-{property}-{page}-{i}",
+                    ["attributes"] = new JsonObject { ["message_count"] = 1 },
                     ["relationships"] = new JsonObject { ["property"] = new JsonObject { ["data"] = new JsonObject { ["id"] = property } } },
                 }.ToJsonString())) + "]");
             }
@@ -172,7 +190,7 @@ public sealed class ChannelLoadTests(ITestOutputHelper output)
         {
             builder.UseSetting("Channex:ApiKey", "stand-in-key");
             builder.UseSetting("Channex:WebhookSecret", ChannelApi.Secret);
-            builder.UseSetting("Channex:Reviews", "true");
+            // Reviews and messages are both on, as they are by default.
             builder.UseSetting("Logging:LogLevel:Default", "Warning");
             builder.ConfigureServices(s =>
             {
@@ -195,9 +213,8 @@ public sealed class ChannelLoadTests(ITestOutputHelper output)
         await api.InitializeAsync();
         try
         {
-            await using (AsyncServiceScope scope = api.Services.CreateAsyncScope())
+            await api.Db(async db =>
             {
-                RealEstateDbContext db = scope.ServiceProvider.GetRequiredService<RealEstateDbContext>();
                 db.Database.SetCommandTimeout(120);
                 await db.Database.ExecuteSqlAsync(
                     $"""
@@ -219,8 +236,9 @@ public sealed class ChannelLoadTests(ITestOutputHelper output)
                      SELECT id, 'a' || right(id::text, 12)::int, 'Airbnb', true, false, now() FROM houses
                      """);
                 await db.Database.ExecuteSqlAsync($"ANALYZE");
-            }
+            });
             HttpClient hook = api.CreateClient();
+            hook.DefaultRequestHeaders.Add(TestCaller.Header, ServiceNames.Proxy);
             hook.DefaultRequestHeaders.Add(ChannelEndpoints.SecretHeader, ChannelApi.Secret);
             await Task.Delay(TimeSpan.FromSeconds(12));
 
@@ -252,12 +270,14 @@ public sealed class ChannelLoadTests(ITestOutputHelper output)
             }
             await Task.Delay(TimeSpan.FromSeconds(5));
             double[] seconds = [.. told.Select(t => channex.Closed.TryGetValue(t.Key, out DateTime at) ? (at - t.Value).TotalSeconds : 999).Order()];
-            output.WriteLine($"Closed after: middle {seconds[40]:0.0} s, slowest {seconds[^1]:0.0} s. Calls {channex.Calls}, of which nights and prices {channex.Pushes} and reviews {channex.Reviews}. Refused by Channex: {channex.Refused}.");
+            output.WriteLine($"Closed after: middle {seconds[40]:0.0} s, slowest {seconds[^1]:0.0} s. Calls {channex.Calls}, of which nights and prices {channex.Pushes} reviews {channex.Reviews} and messages {channex.Messages}. Refused by Channex: {channex.Refused}.");
             Assert.True(seconds[^1] <= 60, $"The slowest took {seconds[^1]:0.0} s.");
             Assert.Equal(0, channex.Refused);
             Assert.DoesNotContain(true, channex.Open.Values);
-            Assert.True(channex.Pushes > told.Count + 50, "The daily repeat did not run meanwhile.");
+            // The sold nights come first, and the repeat shares what is left with the reviews: about 50 calls each here.
+            Assert.True(channex.Pushes > told.Count + 25, "The daily repeat did not run meanwhile.");
             Assert.True(channex.Reviews > 30, "No reviews were read meanwhile.");
+            Assert.True(channex.Messages > 30, "No conversations were looked through meanwhile.");
         }
         finally
         {

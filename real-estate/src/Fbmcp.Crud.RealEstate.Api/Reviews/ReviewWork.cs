@@ -1,17 +1,22 @@
 // Copyright (c) 2026 Ioannis Brant-Ioannidis
 // SPDX-License-Identifier: MIT
 
+using System.Security.Cryptography;
+using Fbmcp.Auth.Database;
+using Fbmcp.Crud.Ai;
+using Fbmcp.Crud.Core;
+using Fbmcp.Crud.Hosting;
 using Fbmcp.Crud.RealEstate.Data;
 using Microsoft.EntityFrameworkCore;
 
 namespace Fbmcp.Crud.RealEstate.Api.Reviews;
 
 /// <summary>
-/// Lets the model work through the reviews: first those of the last days are sorted, then replies are drafted and
-/// translated, then older ones are sorted. The list is the reviews themselves, so nothing is lost and several running
-/// copies share it. No database connection is held while the model thinks.
+/// Lets the models work through the reviews, the newest first: some sort them, others draft replies and translate. The
+/// list is the reviews themselves, so nothing is lost and several running copies share it. No database connection is held
+/// while a model thinks.
 /// </summary>
-internal sealed partial class ReviewWork(RealEstateDbContext db, ReviewModel model, ReviewAiOptions options, TimeProvider time, ILogger<ReviewWork> log)
+internal sealed partial class ReviewWork(RealEstateDbContext db, ReviewModel model, AiChoices<RealEstateDbContext> ai, TimeProvider time, ILogger<ReviewWork> log)
 {
     /// <summary>Longer than three calls may take. After a crash the review is free again by itself.</summary>
     private static readonly TimeSpan Claim = TimeSpan.FromMinutes(10);
@@ -19,38 +24,36 @@ internal sealed partial class ReviewWork(RealEstateDbContext db, ReviewModel mod
     /// <summary>A platform that gives no last day: a reply later than this would come as a surprise.</summary>
     public static readonly TimeSpan DraftFor = TimeSpan.FromDays(30);
 
-    private static readonly TimeSpan New = TimeSpan.FromDays(7);
-
     /// <summary>After this many answers that could not be used it is left alone.</summary>
     public const int MaxAttempts = 5;
 
     /// <summary>An owner's own subjects that the model may pick from as well.</summary>
     private const int OwnTopics = 20;
 
-    /// <summary>Works on one review. False: there is nothing to do now.</summary>
+    /// <summary>Lets this server work on one review. False: there is nothing for it to do now.</summary>
     /// <exception cref="ModelDownException">The model server is not there.</exception>
-    public async Task<bool> NextAsync(CancellationToken ct)
+    public async Task<bool> NextAsync(ModelServer server, CancellationToken ct)
     {
-        if (await TakeAsync(ct) is not { } r)
+        if (!await ai.IsOnAsync(ct) || await TakeAsync(server.Sorts, ct) is not { } r)
         {
             return false;
         }
         try
         {
-            if (r.SortedAt is null)
+            if (server.Sorts)
             {
-                await SortAsync(r, ct);
+                await SortAsync(server.Url, r, ct);
             }
             else if (r.ReplyState == ReplyState.None)
             {
-                await DraftAsync(r, ct);
+                await DraftAsync(server.Url, r, ct);
             }
             else
             {
-                await TranslateAsync(r, ct);
+                await TranslateAsync(server.Url, r, ct);
             }
         }
-        catch (ModelAnswerException e)
+        catch (Exception e) when (e is ModelAnswerException or CryptographicException)
         {
             LogNoAnswer(log, e, r.Id);
             DateTimeOffset later = time.GetUtcNow() + (TimeSpan.FromMinutes(1) * Math.Pow(4, r.Attempts));
@@ -64,20 +67,20 @@ internal sealed partial class ReviewWork(RealEstateDbContext db, ReviewModel mod
         return true;
     }
 
-    private async Task<Review?> TakeAsync(CancellationToken ct)
+    private async Task<Review?> TakeAsync(bool sorts, CancellationToken ct)
     {
-        DateTimeOffset now = time.GetUtcNow(), recent = now - New, draftable = now - DraftFor;
+        DateTimeOffset now = time.GetUtcNow(), draftable = now - DraftFor;
         // PostgreSQL keeps microseconds; the claim is recognised by its exact time.
         DateTimeOffset until = now + Claim;
         until = until.AddTicks(-(until.Ticks % 10));
-        string? id = await TakeAsync($"sorted_at IS NULL AND text IS NOT NULL AND written_at >= {recent}", now, until, ct)
-                     ?? (options.ReplyUrl is null ? null : await TakeAsync(
-                         $"""
-                          sorted_at IS NOT NULL AND text IS NOT NULL AND NOT replied
-                          AND (reply_state = 'Ready' AND reply_english IS NULL AND language IS DISTINCT FROM 'en'
-                               OR reply_state = 'None' AND written_at >= {draftable} AND (answer_by IS NULL OR answer_by > {now}))
-                          """, now, until, ct))
-                     ?? await TakeAsync($"sorted_at IS NULL AND text IS NOT NULL", now, until, ct);
+        string? id = sorts
+            ? await TakeAsync($"sorted_at IS NULL AND text IS NOT NULL", now, until, ct)
+            : await TakeAsync(
+                $"""
+                 sorted_at IS NOT NULL AND text IS NOT NULL AND NOT replied
+                 AND (reply_state = 'Ready' AND reply_english IS NULL AND language IS DISTINCT FROM 'en'
+                      OR reply_state = 'None' AND written_at >= {draftable} AND (answer_by IS NULL OR answer_by > {now}))
+                 """, now, until, ct);
         return id is null ? null : await db.Reviews.AsNoTracking().FirstOrDefaultAsync(r => r.Id == id && r.ClaimedUntil == until, ct);
     }
 
@@ -100,12 +103,16 @@ internal sealed partial class ReviewWork(RealEstateDbContext db, ReviewModel mod
     /// <summary>The review, as long as it is still this worker's and has the text the model read.</summary>
     private IQueryable<Review> Mine(Review r) => db.Reviews.Where(x => x.Id == r.Id && x.ClaimedUntil == r.ClaimedUntil && x.TextVersion == r.TextVersion);
 
-    private async Task SortAsync(Review r, CancellationToken ct)
+    private Task<string> OwnerAsync(Review r, CancellationToken ct) =>
+        db.Houses.Where(h => h.Id == r.HouseId).Select(h => h.OwnerId).FirstAsync(ct);
+
+    private async Task SortAsync(Uri server, Review r, CancellationToken ct)
     {
-        string owner = await db.Houses.Where(h => h.Id == r.HouseId).Select(h => h.OwnerId).FirstAsync(ct);
-        List<string> own = await db.ReviewMentions.Where(m => m.Review!.House!.OwnerId == owner && !ReviewTopics.Known.Contains(m.Topic))
+        string owner = await OwnerAsync(r, ct);
+        IQueryable<House> theirs = db.Houses.OwnedBy(owner);
+        List<string> own = await db.ReviewMentions.Where(m => theirs.Any(h => h.Id == m.Review!.HouseId) && !ReviewTopics.Known.Contains(m.Topic))
             .GroupBy(m => m.Topic).OrderByDescending(g => g.Count()).ThenBy(g => g.Key).Take(OwnTopics).Select(g => g.Key).ToListAsync(ct);
-        Sorted s = await model.SortAsync(r.Text!, own, ct);
+        Sorted s = await model.SortAsync(server, r.Text!.Text, own, ct);
         DateTimeOffset now = time.GetUtcNow();
         await using var tx = await db.Database.BeginTransactionAsync(CancellationToken.None);
         int mine = await Mine(r).Where(x => !x.SortedByOwner).ExecuteUpdateAsync(u => u.SetProperty(x => x.SortedAt, now).SetProperty(x => x.Language, s.Language)
@@ -120,9 +127,10 @@ internal sealed partial class ReviewWork(RealEstateDbContext db, ReviewModel mod
         db.ChangeTracker.Clear();
     }
 
-    private async Task DraftAsync(Review r, CancellationToken ct)
+    private async Task DraftAsync(Uri server, Review r, CancellationToken ct)
     {
-        string reply = await model.DraftAsync(r.Text!, ct);
+        string text = await model.DraftAsync(server, r.Text!.Text, ct);
+        Sealed reply = await db.SealAsync(r, await OwnerAsync(r, ct), x => x.Reply, text, ct);
         DateTimeOffset now = time.GetUtcNow();
         // The owner may have written one meanwhile, here or at the platform.
         await Mine(r).Where(x => x.ReplyState == ReplyState.None && !x.Replied).ExecuteUpdateAsync(u => u.SetProperty(x => x.ReplyState, ReplyState.Ready)
@@ -130,40 +138,50 @@ internal sealed partial class ReviewWork(RealEstateDbContext db, ReviewModel mod
             .SetProperty(x => x.ReplyError, (string?)null).SetProperty(x => x.Attempts, 0).SetProperty(x => x.RetryAt, (DateTimeOffset?)null), CancellationToken.None);
     }
 
-    private async Task TranslateAsync(Review r, CancellationToken ct)
+    private async Task TranslateAsync(Uri server, Review r, CancellationToken ct)
     {
-        string english = await model.EnglishAsync(r.Reply!, ct);
-        string? review = r.English ?? await model.EnglishAsync(r.Text!, ct);
+        string owner = await OwnerAsync(r, ct);
+        string reply = await model.EnglishAsync(server, r.Reply!.Text, ct);
+        Sealed english = await db.SealAsync(r, owner, x => x.ReplyEnglish, reply, ct);
+        Sealed? review = r.English;
+        if (review is null && await model.EnglishAsync(server, r.Text!.Text, ct) is { } text)
+        {
+            review = await db.SealAsync(r, owner, x => x.English, text, ct);
+        }
         await Mine(r).Where(x => x.ReplyState == ReplyState.Ready && x.Reply == r.Reply).ExecuteUpdateAsync(u => u.SetProperty(x => x.ReplyEnglish, english)
             .SetProperty(x => x.English, review).SetProperty(x => x.Attempts, 0).SetProperty(x => x.RetryAt, (DateTimeOffset?)null), CancellationToken.None);
     }
 
-    [LoggerMessage(1, LogLevel.Warning, "The model gave no usable answer for review {Review}.")]
+    [LoggerMessage(1, LogLevel.Warning, "Review {Review} could not be worked on.")]
     private static partial void LogNoAnswer(ILogger log, Exception e, string review);
 }
 
-/// <summary>Runs the work, apart from everything about bookings: when the model is down, only this waits.</summary>
+/// <summary>
+/// Runs the work, apart from everything about bookings: when a model is down, only its own work waits. Each server has a
+/// loop of its own that takes the next review when the last one is done, so a fast server does more and none is handed
+/// work while it is busy.
+/// </summary>
 internal sealed partial class ReviewWorker(IServiceScopeFactory scopes, ReviewAiOptions options, TimeProvider time, ILogger<ReviewWorker> log) : BackgroundService
 {
     private static readonly TimeSpan Tick = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan Down = TimeSpan.FromMinutes(1);
 
     protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
-        Task.WhenAll(Enumerable.Range(0, options.Workers).Select(_ => LoopAsync(stoppingToken)));
+        Task.WhenAll(options.Servers.Select(s => LoopAsync(s, stoppingToken)));
 
-    private async Task LoopAsync(CancellationToken ct)
+    private async Task LoopAsync(ModelServer server, CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
         {
             TimeSpan wait = Tick;
             try
             {
-                await using AsyncServiceScope scope = scopes.CreateAsyncScope();
-                wait = await scope.ServiceProvider.GetRequiredService<ReviewWork>().NextAsync(ct) ? TimeSpan.Zero : Tick;
+                await using AsyncServiceScope scope = scopes.CreateWorkerScope();
+                wait = await scope.ServiceProvider.GetRequiredService<ReviewWork>().NextAsync(server, ct) ? TimeSpan.Zero : Tick;
             }
             catch (ModelDownException e)
             {
-                LogDown(log, e);
+                LogDown(log, e, server.Url);
                 wait = Down;
             }
             catch (Exception e) when (!ct.IsCancellationRequested)
@@ -186,8 +204,8 @@ internal sealed partial class ReviewWorker(IServiceScopeFactory scopes, ReviewAi
         }
     }
 
-    [LoggerMessage(1, LogLevel.Warning, "The model for reviews is not there. New reviews wait for it.")]
-    private static partial void LogDown(ILogger log, Exception e);
+    [LoggerMessage(1, LogLevel.Warning, "The model for reviews at {Server} is not there. Its work waits for it, or another one does it.")]
+    private static partial void LogDown(ILogger log, Exception e, Uri server);
 
     [LoggerMessage(2, LogLevel.Error, "Working on a review broke off.")]
     private static partial void LogBroken(ILogger log, Exception e);

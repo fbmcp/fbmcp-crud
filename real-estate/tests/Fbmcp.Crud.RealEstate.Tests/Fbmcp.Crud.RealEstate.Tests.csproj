@@ -21,6 +21,14 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="$(FbmcpARoot)/tests/Shared/TestCaller.cs" LinkBase="Shared" />
+    <Compile Include="$(FbmcpARoot)/tests/Shared/TestDatabase.cs" Link="TestDatabase.cs" />
+    <Compile Include="$(FbmcpARoot)/tests/Shared/RowRuleChecks.cs" Link="RowRuleChecks.cs" />
+    <Compile Include="$(FbmcpARoot)/tests/Shared/TestKeys.cs" Link="TestKeys.cs" />
+    <Compile Include="$(FbmcpARoot)/tests/Shared/KeyServiceLine.cs" Link="KeyServiceLine.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <Using Include="Xunit" />
   </ItemGroup>
 

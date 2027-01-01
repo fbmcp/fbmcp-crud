@@ -12,13 +12,15 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="$(AspNetPatch)" />
-    <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" Version="$(AspNetPatch)" />
+    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.4" />
+    <PackageReference Include="EFCore.NamingConventions" Version="10.0.1" />
     <!-- IdentityModel resolves Microsoft.Bcl.Cryptography 10.0.2, which CVE-2026-128145 affects: keep it patched. -->
     <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="$(FbmcpARoot)/src/Fbmcp.Auth.Client/Fbmcp.Auth.Client.csproj" />
+    <ProjectReference Include="../Fbmcp.Crud.Core/Fbmcp.Crud.Core.csproj" />
+    <ProjectReference Include="$(FbmcpARoot)/src/Fbmcp.Auth.Database/Fbmcp.Auth.Database.csproj" />
   </ItemGroup>
 
 </Project>

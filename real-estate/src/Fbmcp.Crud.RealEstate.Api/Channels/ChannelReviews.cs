@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text.Json;
 using Fbmcp.Crud.RealEstate.Data;
 using Microsoft.EntityFrameworkCore;
@@ -9,8 +10,8 @@ using Microsoft.EntityFrameworkCore;
 namespace Fbmcp.Crud.RealEstate.Api.Channels;
 
 /// <summary>
-/// Reads the guests' reviews. The newest are read when Channex announces one, and every ten minutes in case it did not.
-/// Once a day those of the last months are read, which can still change. All of a house are read when it is new, when one
+/// Reads the guests' reviews. The newest are read when Channex announces one. Once a day those of the last months are
+/// read, which can still change, and any whose announcement was lost. All of a house are read when it is new, when one
 /// of them changed, and once a month. A review that Channex no longer lists is kept: an account can be
 /// unlinked, or a list can be incomplete, and what the guests wrote is still true.
 /// </summary>
@@ -23,7 +24,8 @@ internal sealed partial class ChannelReviews(
     /// <summary>Houses whose reviews are all read in one round, so the newest of the others do not wait for long.</summary>
     private const int Houses = 20;
 
-    private static readonly TimeSpan Often = TimeSpan.FromMinutes(10);
+    /// <summary>After a reading of the newest that broke off.</summary>
+    private static readonly TimeSpan Again = TimeSpan.FromMinutes(10);
     private static readonly TimeSpan Overlap = TimeSpan.FromHours(1);
 
     /// <summary>A review can be opened, changed or answered for about three months.</summary>
@@ -62,14 +64,14 @@ internal sealed partial class ChannelReviews(
 
     private async Task NewestAsync(CancellationToken ct)
     {
-        DateTimeOffset now = time.GetUtcNow(), next = now + Often, tomorrow = now.AddDays(1);
+        DateTimeOffset now = time.GetUtcNow(), retry = now + Again, tomorrow = now.AddDays(1);
         ChannelProgress progress = await db.ChannelProgress.AsNoTracking().FirstAsync(ct);
         if (progress.ReviewsNextAt > now || !await db.Channels.AnyAsync(c => c.ReviewsOn, ct))
         {
             return;
         }
         // Set before, so a reading that breaks off is not begun again at once. An announcement during it sets it again.
-        await db.ChannelProgress.ExecuteUpdateAsync(u => u.SetProperty(p => p.ReviewsNextAt, next), ct);
+        await db.ChannelProgress.ExecuteUpdateAsync(u => u.SetProperty(p => p.ReviewsNextAt, retry), ct);
         bool full = progress.ReviewsReadAt is null || progress.ReviewsFullAt is null || progress.ReviewsFullAt <= now;
         DateTimeOffset upTo = full ? now - Changes : progress.ReviewsReadAt!.Value - Overlap;
         await foreach (IReadOnlyList<JsonElement> page in channex.ListAsync("reviews?order[received_at]=desc", CallKind.Reviews, ct))
@@ -83,6 +85,8 @@ internal sealed partial class ChannelReviews(
         }
         await db.ChannelProgress.ExecuteUpdateAsync(u => u.SetProperty(p => p.ReviewsReadAt, now)
             .SetProperty(p => p.ReviewsFullAt, p => full ? tomorrow : p.ReviewsFullAt), ct);
+        DateTimeOffset next = full ? tomorrow : progress.ReviewsFullAt!.Value;
+        await db.ChannelProgress.Where(p => p.ReviewsNextAt == retry).ExecuteUpdateAsync(u => u.SetProperty(p => p.ReviewsNextAt, next), ct);
     }
 
     private async Task HousesAsync(CancellationToken ct)
@@ -104,7 +108,7 @@ internal sealed partial class ChannelReviews(
             {
                 if (!link.ReviewsOn)
                 {
-                    await channex.SwitchReviewsOnAsync(link.PropertyId!, ct);
+                    await channex.SwitchGuestsOnAsync(link.PropertyId!, ct);
                     await row.ExecuteUpdateAsync(u => u.SetProperty(c => c.ReviewsOn, true), ct);
                 }
                 await foreach (IReadOnlyList<JsonElement> page in channex.ListAsync(
@@ -127,15 +131,37 @@ internal sealed partial class ChannelReviews(
 
     internal async Task SaveAsync(IReadOnlyList<JsonElement> page, CancellationToken ct)
     {
+        try
+        {
+            await SavePageAsync(page, ct);
+        }
+        catch (CryptographicException e)
+        {
+            // One owner's key is gone. The reviews of the others are saved.
+            db.ChangeTracker.Clear();
+            if (page.Count == 1)
+            {
+                LogNotSaved(log, e, PlatformBooking.Text(page[0], "id"));
+                return;
+            }
+            foreach (JsonElement item in page)
+            {
+                await SaveAsync([item], ct);
+            }
+        }
+    }
+
+    private async Task SavePageAsync(IReadOnlyList<JsonElement> page, CancellationToken ct)
+    {
         DateTimeOffset now = time.GetUtcNow();
-        var items = page.Select(i => (Item: i, Id: PlatformBooking.Text(i, "id"), Property: Related(i, "property"), Booking: Related(i, "booking")))
+        var items = page.Select(i => (Item: i, Id: PlatformBooking.Text(i, "id"), Property: PlatformBooking.Related(i, "property"), Booking: PlatformBooking.Related(i, "booking")))
             .Where(x => x.Id is { Length: <= 64 } && x.Property is not null).DistinctBy(x => x.Id).ToList();
         string[] ids = [.. items.Select(x => x.Id!)], properties = [.. items.Select(x => x.Property!).Distinct()];
         string[] stays = [.. items.Select(x => x.Booking).OfType<string>().Distinct()];
         Dictionary<string, Guid> houses = await db.Channels.AsNoTracking().Where(c => properties.Contains(c.PropertyId!))
             .ToDictionaryAsync(c => c.PropertyId!, c => c.HouseId, StringComparer.Ordinal, ct);
         var bookings = await db.Bookings.AsNoTracking().Where(b => stays.Contains(b.ExternalId!))
-            .Select(b => new { b.ExternalId, b.Id, b.HouseId }).ToDictionaryAsync(b => b.ExternalId!, StringComparer.Ordinal, ct);
+            .Select(b => new { b.ExternalId, b.Id, b.HouseId, Forgotten = b.ForgottenAt != null }).ToDictionaryAsync(b => b.ExternalId!, StringComparer.Ordinal, ct);
         Dictionary<string, Review> known = await db.Reviews.Where(r => ids.Contains(r.Id)).ToDictionaryAsync(r => r.Id, StringComparer.Ordinal, ct);
         List<string> changed = [];
         foreach ((JsonElement item, string? id, string? property, string? booking) in items)
@@ -149,9 +175,11 @@ internal sealed partial class ChannelReviews(
             {
                 db.Reviews.Add(r = new Review { Id = id! });
             }
-            bool hidden = Yes(a, "is_hidden");
+            // Of a guest who was deleted only the score is taken.
+            bool isHidden = Yes(a, "is_hidden"), forgotten = r.Forgotten || (booking is not null && bookings.TryGetValue(booking, out var of) && of.Forgotten);
+            bool hidden = isHidden || forgotten;
             string? text = hidden ? null : PlatformBooking.Cut(PlatformBooking.Text(a, "content"), MaxText);
-            if (r.Text != text)
+            if (r.Text?.Text != text)
             {
                 r.Text = text;
                 r.TextVersion++;
@@ -170,12 +198,13 @@ internal sealed partial class ChannelReviews(
             r.BookingId = booking is not null && bookings.TryGetValue(booking, out var stay) && stay.HouseId == house ? stay.Id : null;
             r.Platform = Platform(PlatformBooking.Text(a, "ota"));
             r.GuestName = hidden ? null : PlatformBooking.Cut(PlatformBooking.Text(a, "guest_name"), 200);
-            r.Hidden = hidden;
-            r.Score = hidden ? null : Points(a, "overall_score");
-            string scores = hidden ? "{}" : Scores(a);
+            r.Hidden = isHidden;
+            r.Forgotten = forgotten;
+            r.Score = isHidden ? null : Points(a, "overall_score");
+            string scores = isHidden ? "{}" : Scores(a);
             // PostgreSQL gives the same JSON back with other spaces.
             r.Scores = JsonElement.DeepEquals(JsonSerializer.Deserialize<JsonElement>(r.Scores), JsonSerializer.Deserialize<JsonElement>(scores)) ? r.Scores : scores;
-            List<string> tags = hidden ? [] : Tags(a);
+            List<string> tags = isHidden ? [] : Tags(a);
             r.Tags = r.Tags.SequenceEqual(tags) ? r.Tags : tags;
             r.Replied = Yes(a, "is_replied");
             r.WrittenAt = at;
@@ -208,11 +237,7 @@ internal sealed partial class ChannelReviews(
             .ExecuteUpdateAsync(u => u.SetProperty(r => r.ReplyState, ReplyState.Ready).SetProperty(r => r.ReplyError, r => "It is not certain that your reply was posted. Look at " + r.Platform + " first: posting it again could show it twice."), ct);
     }
 
-    private static string? Related(JsonElement item, string name) =>
-        PlatformBooking.Text(PlatformBooking.Object(PlatformBooking.Object(PlatformBooking.Object(item, "relationships"), name), "data"), "id")
-        ?? PlatformBooking.Text(PlatformBooking.Object(item, "attributes"), name + "_id");
-
-    private static string Platform(string? ota) => ota?.ToUpperInvariant() switch
+    internal static string Platform(string? ota) => ota?.ToUpperInvariant() switch
     {
         "AIRBNB" => "Airbnb",
         "BOOKINGCOM" or "BOOKING.COM" => "Booking.com",
@@ -257,4 +282,7 @@ internal sealed partial class ChannelReviews(
 
     [LoggerMessage(2, LogLevel.Warning, "The reviews of house {House} could not be read. It is tried again in an hour.")]
     private static partial void LogHouseNotRead(ILogger log, Exception e, Guid house);
+
+    [LoggerMessage(3, LogLevel.Critical, "Review {Review} could not be encrypted and is not saved.")]
+    private static partial void LogNotSaved(ILogger log, Exception e, string? review);
 }

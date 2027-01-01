@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Ioannis Brant-Ioannidis
 // SPDX-License-Identifier: MIT
 
+using Fbmcp.Auth.Identity;
+using Fbmcp.Auth.Tests;
 using System.Net;
 
 namespace Fbmcp.Crud.Hotels.Tests;
@@ -11,8 +13,10 @@ public sealed class SkeletonTests(ApiFactory api) : IClassFixture<ApiFactory>
     [Fact]
     public async Task The_health_checks_answer()
     {
-        Assert.Equal(HttpStatusCode.OK, (await api.CreateClient().GetAsync("/health/live")).StatusCode);
-        Assert.Equal(HttpStatusCode.OK, (await api.CreateClient().GetAsync("/health/ready")).StatusCode);
+        using HttpClient own = api.CreateClient();
+        own.DefaultRequestHeaders.Add(TestCaller.Header, TestCaller.Local);
+        Assert.Equal(HttpStatusCode.OK, (await own.GetAsync("/health/live")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await own.GetAsync("/health/ready")).StatusCode);
     }
 
     [Fact]

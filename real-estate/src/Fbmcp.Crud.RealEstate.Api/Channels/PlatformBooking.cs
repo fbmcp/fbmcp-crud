@@ -65,8 +65,8 @@ internal sealed record PlatformBooking(
             Cut(Text(a, "ota_reservation_code") ?? Text(a, "unique_id"), 100),
             checkIn, checkOut,
             Cut($"{Text(guest, "name")} {Text(guest, "surname")}".Trim(), 200),
-            Cut(Text(guest, "mail"), 254),
-            Cut(Text(guest, "phone"), 64),
+            Known(Cut(Text(guest, "mail"), 254)),
+            Known(Cut(Text(guest, "phone"), 64)),
             guests > 0 ? guests : null,
             gross, fees,
             Text(a, "currency") is { Length: 3 } c ? c.ToUpperInvariant() : null,
@@ -85,6 +85,10 @@ internal sealed record PlatformBooking(
     internal static JsonElement Object(JsonElement e, string name) =>
         e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out JsonElement v) && v.ValueKind == JsonValueKind.Object ? v : default;
 
+    /// <summary>The id of what an entry belongs to, such as its property or booking.</summary>
+    internal static string? Related(JsonElement item, string name) =>
+        Text(Object(Object(Object(item, "relationships"), name), "data"), "id") ?? Text(Object(item, "attributes"), name + "_id");
+
     internal static string? Text(JsonElement e, string name)
     {
         if (e.ValueKind != JsonValueKind.Object || !e.TryGetProperty(name, out JsonElement v))
@@ -95,6 +99,9 @@ internal sealed record PlatformBooking(
         string? s = v.ValueKind == JsonValueKind.String ? v.GetString()?.Replace("\0", "", StringComparison.Ordinal).Trim() : null;
         return string.IsNullOrEmpty(s) ? null : s;
     }
+
+    /// <summary>Channex puts stars in place of a contact detail that it no longer gives.</summary>
+    private static string? Known(string? contact) => contact?.Contains('*', StringComparison.Ordinal) == true ? null : contact;
 
     internal static string? Cut(string? s, int length) => string.IsNullOrEmpty(s) ? null : s.Length <= length ? s : s[..length];
 

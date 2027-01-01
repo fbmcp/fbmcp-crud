@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Ioannis Brant-Ioannidis
 // SPDX-License-Identifier: MIT
 
+using Fbmcp.Auth.Database;
+
 namespace Fbmcp.Crud.Monitoring.Api.Bridges;
 
 /// <summary>Background worker that drains the incident sync outbox with exponential backoff.</summary>
@@ -20,7 +22,7 @@ internal sealed class OutboxWorker(
         {
             try
             {
-                await using AsyncServiceScope scope = scopes.CreateAsyncScope();
+                await using AsyncServiceScope scope = scopes.CreateWorkerScope();
                 BridgeSyncService sync = scope.ServiceProvider.GetRequiredService<BridgeSyncService>();
                 await sync.ProcessPendingOutboxAsync(stoppingToken).ConfigureAwait(false);
             }

@@ -111,6 +111,7 @@ public class BridgeUnitTests
         // Invalid signature is rejected.
         HeaderDictionary badHeaders = new() { ["X-Hub-Signature"] = "sha256=bad" };
         Assert.Null(bridge.ParseWebhook(badHeaders, webhookBody, conn, "secret-token"));
+        Assert.Null(bridge.ParseWebhook(headers, webhookBody, conn, null));
     }
 
     [Fact]
@@ -153,6 +154,7 @@ public class BridgeUnitTests
             ["X-Fbmcp-Signature"] = "sha256=" + SecretProtector.ComputeHmacSha256Hex("wh-secret", inbound),
         };
         ExternalWebhookChange? change = bridge.ParseWebhook(headers, inbound, conn, "wh-secret");
+        Assert.Null(bridge.ParseWebhook(headers, inbound, conn, ""));
         Assert.NotNull(change);
         Assert.Equal(IncidentStatus.Mitigated, change.MappedStatus);
         Assert.Equal("Mitigated", change.CommentBody);

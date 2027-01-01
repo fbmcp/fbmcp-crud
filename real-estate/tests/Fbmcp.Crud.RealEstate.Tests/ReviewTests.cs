@@ -1,13 +1,20 @@
 // Copyright (c) 2026 Ioannis Brant-Ioannidis
 // SPDX-License-Identifier: MIT
 
+using Fbmcp.Auth.Identity;
+using Fbmcp.Auth.Tests;
 using System.Net;
 using System.Net.Http.Json;
+using Fbmcp.Auth.Database;
+using Fbmcp.Crud.Ai;
+using Fbmcp.Crud.Core;
+using Fbmcp.Crud.Hosting;
 using Fbmcp.Crud.RealEstate.Api;
 using Fbmcp.Crud.RealEstate.Api.Channels;
 using Fbmcp.Crud.RealEstate.Api.Reviews;
 using Fbmcp.Crud.RealEstate.Data;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 
 namespace Fbmcp.Crud.RealEstate.Tests;
 
@@ -15,7 +22,7 @@ namespace Fbmcp.Crud.RealEstate.Tests;
 public sealed class ReviewTests : IAsyncLifetime
 #pragma warning restore CA1001
 {
-    private readonly ChannelApi _api = new(false, ("Reviews", "true"), ("ReviewAi:SortUrl", "http://sort.test"), ("ReviewAi:ReplyUrl", "http://reply.test"));
+    private readonly ChannelApi _api = new(false, ("Reviews", "true"), ("ReviewAi:SortUrl", "http://sort.test"), ("ReviewAi:ReplyUrl", "http://reply.test"), ("ReviewAi:Key", "a-key"));
     private HttpClient _c = null!;
 
     private StandInChannex Channex => _api.Channex;
@@ -75,7 +82,7 @@ public sealed class ReviewTests : IAsyncLifetime
         bool more = true;
         while (more)
         {
-            await _api.Do<ReviewWork>(async w => more = await w.NextAsync(CancellationToken.None));
+            await _api.Do<ReviewWork>(async w => more = await w.AnyAsync());
             n += more ? 1 : 0;
             Assert.True(n < 500, "It works for ever.");
         }
@@ -184,6 +191,7 @@ public sealed class ReviewTests : IAsyncLifetime
         Assert.Equal(["Fine."], (await List()).Select(r => r.Text));
 
         HttpClient channex = _api.CreateClient();
+        channex.DefaultRequestHeaders.Add(TestCaller.Header, ServiceNames.Proxy);
         channex.DefaultRequestHeaders.Add(ChannelEndpoints.SecretHeader, ChannelApi.Secret);
         await channex.PostAsJsonAsync("/api/v1/channel-events", new { @event = "review", property_id = p });
         await Read();
@@ -333,6 +341,36 @@ public sealed class ReviewTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task An_admin_switches_the_models_off_and_on_again()
+    {
+        const string Choice = "/api/v1/ai/reviews";
+        (_, string p) = await Linked();
+        HttpClient admin = _api.As("boss", "admin");
+        AiChoiceDto first = await (await admin.GetAsync(Choice)).Read<AiChoiceDto>();
+        Assert.Equal((AiMode.Local, true, null), (first.Mode, first.Ready, first.UpdatedBy));
+
+        AiChoiceDto off = await (await admin.Put(Choice, new { mode = "off" })).Read<AiChoiceDto>();
+        Assert.Equal((AiMode.Off, "boss", Now), (off.Mode, off.UpdatedBy, off.UpdatedAt!.Value));
+        string id = Channex.Review(p, "Lovely.", Now);
+        await Read();
+        Assert.Equal(0, await Think());
+        Assert.Equal(0, (await Summary()).Unsorted);
+        Assert.Equal(ReplyState.None, (await One(id)).Reply.State);
+
+        // Nothing but these two, and an empty change is none.
+        foreach (string wrong in (string[])["{\"mode\":\"cloud\"}", "{\"mode\":7}", "{\"mode\":null}", "{}"])
+        {
+            using var body = new StringContent(wrong, System.Text.Encoding.UTF8, "application/json");
+            Assert.Equal(HttpStatusCode.BadRequest, (await admin.PutAsync(Choice, body)).StatusCode);
+        }
+        Assert.Equal(AiMode.Off, (await (await admin.GetAsync(Choice)).Read<AiChoiceDto>()).Mode);
+
+        await (await admin.Put(Choice, new { mode = "local" })).Read<AiChoiceDto>();
+        Assert.Equal(1, (await Summary()).Unsorted);
+        Assert.True(await Think() > 0);
+    }
+
+    [Fact]
     public async Task What_the_owner_corrects_stays()
     {
         (_, string p) = await Linked();
@@ -362,6 +400,7 @@ public sealed class ReviewTests : IAsyncLifetime
         string score = Channex.Review(p, null, Now, "BookingCom");
         await Read();
         await Think();
+        Assert.Equal("a-key", Model.Key);
 
         ReviewReplyDto reply = (await One(id)).Reply;
         Assert.Equal((ReplyState.Ready, "Ευχαριστούμε.", "English: Ευχαριστούμε.", true), (reply.State, reply.Text, reply.English, reply.CanPost));
@@ -421,7 +460,7 @@ public sealed class ReviewTests : IAsyncLifetime
         Channex.Reviews[id]["attributes"]!["is_replied"] = true;
         await ReadAgain();
         Assert.Equal((ReplyState.Posted, null), ((await One(id)).Reply.State, (await One(id)).Reply.Text));
-        await _api.Do<RealEstateDbContext>(async db => Assert.Equal(("user-host", null), await db.Reviews.Select(r => new ValueTuple<string?, string?>(r.ReplyBy, r.Reply)).SingleAsync()));
+        await _api.Do<RealEstateDbContext>(async db => Assert.Equal(("user-host", null), await db.Reviews.Select(r => new ValueTuple<string?, Sealed?>(r.ReplyBy, r.Reply)).SingleAsync()));
     }
 
     [Fact]
@@ -529,6 +568,20 @@ public sealed class ReviewTests : IAsyncLifetime
         {
             await ((IAsyncLifetime)api).DisposeAsync();
         }
+    }
+
+    [Fact]
+    public void Several_servers_share_the_work_and_each_has_its_own()
+    {
+        static ReviewAiOptions Read(string sort, string reply) => ReviewAiOptions.Read(new ConfigurationBuilder()
+            .AddInMemoryCollection([new("ReviewAi:SortUrl", sort), new("ReviewAi:ReplyUrl", reply), new("ReviewAi:Key", " k ")]).Build());
+
+        ReviewAiOptions o = Read("http://a.test:1, https://b.test/", "http://c.test");
+        Assert.Equal([(new Uri("http://a.test:1/"), true), (new Uri("https://b.test/"), true), (new Uri("http://c.test/"), false)], o.Servers.Select(s => (s.Url, s.Sorts)));
+        Assert.Equal("k", o.Key);
+        Assert.False(Read("", "").Enabled);
+        Assert.Throws<InvalidOperationException>(() => Read("http://a.test,b", ""));
+        Assert.Throws<InvalidOperationException>(() => Read("", "http://c.test"));
     }
 
     [Fact]
